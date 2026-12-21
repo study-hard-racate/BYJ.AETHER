@@ -6,6 +6,7 @@
 #include <QMainWindow>
 
 class QLabel;
+class QDialog;
 class QKeyEvent;
 class QScrollArea;
 class QTimer;
@@ -33,6 +34,7 @@ private slots:
 
 private:
     void saveVisualTuning(const particles::VisualTuning& tuning) const;
+    void showOperationGuide();
 
     VisionWorker* worker_ = nullptr;
     VideoCanvas* canvas_ = nullptr;
@@ -41,6 +43,7 @@ private:
     QLabel* statusLabel_ = nullptr;
     QTimer* settingsSaveTimer_ = nullptr;
     QTimer* closePollTimer_ = nullptr;
+    QDialog* operationGuideDialog_ = nullptr;
     QString fatalError_;
     double autoExitDuration_ = 0.0;
     bool closePending_ = false;

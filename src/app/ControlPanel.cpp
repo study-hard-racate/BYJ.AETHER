@@ -66,6 +66,8 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         QPushButton#primaryButton:hover { background: #78f0f2; }
         QPushButton#secondaryButton { color: #aebfd4; background: #1a2a42; padding: 8px 12px; }
         QPushButton#secondaryButton:hover { color: white; background: #263d5c; }
+        QPushButton#guideButton { color: #d9fcff; background: #1d5362; padding: 9px 12px; }
+        QPushButton#guideButton:hover { color: white; background: #287084; }
         QPushButton:disabled { color: #526983; background: #152136; }
     )"));
 
@@ -119,6 +121,13 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     retryCameraButton_->setObjectName(QStringLiteral("secondaryButton"));
     retryCameraButton_->setEnabled(false);
     reliabilityLayout->addWidget(retryCameraButton_);
+    operationGuideButton_ = new QPushButton(
+        QStringLiteral("操作指南 · 查看全部功能"), reliabilityCard);
+    operationGuideButton_->setObjectName(QStringLiteral("guideButton"));
+    operationGuideButton_->setToolTip(
+        QStringLiteral("打开完整操作说明：手势、调校、校准、快捷键、截图隐私和异常处理"));
+    operationGuideButton_->setCursor(Qt::PointingHandCursor);
+    reliabilityLayout->addWidget(operationGuideButton_);
     root->addWidget(reliabilityCard);
 
     auto* visualCard = new QFrame(this);
@@ -274,6 +283,8 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     });
     connect(retryCameraButton_, &QPushButton::clicked,
             this, &ControlPanel::retryCameraRequested);
+    connect(operationGuideButton_, &QPushButton::clicked,
+            this, &ControlPanel::operationGuideRequested);
     connect(applyButton_, &QPushButton::clicked, this, &ControlPanel::applyCalibrationRequested);
     connect(resetButton_, &QPushButton::clicked, this, &ControlPanel::resetCalibrationRequested);
     setVisualTuning(tuning_);

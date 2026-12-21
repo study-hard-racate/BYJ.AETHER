@@ -21,12 +21,13 @@
 
 ## 2. 自动测试
 
-Release CTest：**13/13 通过**。原有 9 组继续通过，新增：
+Release CTest：**14/14 通过**。原有 9 组继续通过，新增：
 
 - `aether_app_runtime`：截图默认关闭、替换待写帧、关闭排空、活动写图阻塞 3.15 秒时 `stop()` 不提前返回、重开再关闭、P50/P95 与去重后的实际绘制 FPS。
 - `aether_gesture_timing_experiment`：三档握拳保持时间在 15/24/30 FPS 下的合成回放。
 - `aether_gesture_particle_integration`：`GestureEngine` 的 `Unlocked` 与 `RightGatherStarted` 事件直接交给 `ParticleWorld`，覆盖跨模块结构体 ABI 和事件消费。
 - `aether_vision_tracking`：Palm 每 3 帧刷新、两帧复用；小幅平移后的 Hand 关键点跟随；跟踪失效时同帧回退全图检测；关闭节流时保持逐帧兼容。
+- `aether_operation_guide`：运行中弹出的指南正文覆盖当前所有功能组、快捷键、隐私与重连说明，并防止把未实现功能写入操作提示。
 
 校准测试新增并通过五类回归：稳定样本、错误单帧、另一只手干扰、连续相同值（零 MAD）、有效帧不足；同时验证 3×MAD 离群门、身份歧义、关键点不可靠，以及失败重采后旧配置和旧有效样本不变。
 
@@ -100,7 +101,7 @@ Release CTest：**13/13 通过**。原有 9 组继续通过，新增：
 
 Qt Creator 默认 `NMake Makefiles JOM` 在本机中文 MSVC 环境下生成的对象 `.d` 依赖文件为 0 字节，共享头文件变化时没有重编译全部包含者。给 `GestureSnapshot` 增加反馈字段后，`VisionWorker`/`GestureEngine` 使用新布局，而旧 `ParticleWorld.cpp.obj` 仍按旧偏移读取 `events`；启动与预热阶段事件为空不会暴露，首次发生 `Unlocked` 非空事件时读到野指针并以 `0xC0000005` 崩溃。
 
-修复方式是仅在 JOM 生成器下由 CMake 为所有 C++ 目标显式添加 `src/*.h`、`*.inc` 的 `OBJECT_DEPENDS`，不再依赖失效的本地化 `/showIncludes` 扫描。Qt Creator 构建目录已执行 clean 后全量重建，并新增 `aether_gesture_particle_integration` 直接覆盖该事件链。复测 Qt Creator 产物连续运行 25 秒正常退出，脚本 Release 构建与其各自 CTest 均为 13/13 通过。
+修复方式是仅在 JOM 生成器下由 CMake 为所有 C++ 目标显式添加 `src/*.h`、`*.inc` 的 `OBJECT_DEPENDS`，不再依赖失效的本地化 `/showIncludes` 扫描。Qt Creator 构建目录已执行 clean 后全量重建，并新增 `aether_gesture_particle_integration` 直接覆盖该事件链。复测 Qt Creator 产物连续运行 25 秒正常退出，脚本 Release 构建与其各自 CTest 均为 14/14 通过。
 
 ## 9. 视觉推理与跟踪降频
 

@@ -1,10 +1,13 @@
 #include "app/MainWindow.h"
 
 #include "app/ControlPanel.h"
+#include "app/OperationGuide.h"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -12,10 +15,13 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
 #include <QStatusBar>
+#include <QTextBrowser>
 #include <QTimer>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <chrono>
@@ -295,6 +301,8 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
                 worker_->requestCameraRetry();
                 statusLabel_->setText(QStringLiteral("正在重试打开摄像头…"));
             });
+    connect(panel_, &ControlPanel::operationGuideRequested,
+            this, &MainWindow::showOperationGuide);
 
     connect(worker_, &VisionWorker::frameReady, this, &MainWindow::onFrameReady,
             Qt::QueuedConnection);
@@ -318,9 +326,9 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
             QCoreApplication::exit(0);
         }
     }, Qt::QueuedConnection);
-    // main.cpp schedules deleteLater on finished. Clear the raw pointer when
-    // that deferred deletion happens so the close poller never dereferences a
-    // QThread object that has already released its resources.
+    // main.cpp owns the worker with unique_ptr and releases it only after the
+    // event loop returns. Clear this observer pointer if QObject deletion ever
+    // happens earlier so the close poller cannot dereference it.
     connect(worker_, &QObject::destroyed, this, [this]() { worker_ = nullptr; });
 }
 
@@ -334,6 +342,53 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) const {
     settings.setValue(QStringLiteral("bloomStrength"), tuning.bloomStrength);
     settings.setValue(QStringLiteral("trailStrength"), tuning.trailStrength);
     settings.setValue(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled);
+}
+
+void MainWindow::showOperationGuide() {
+    if (operationGuideDialog_ != nullptr) {
+        operationGuideDialog_->show();
+        operationGuideDialog_->raise();
+        operationGuideDialog_->activateWindow();
+        return;
+    }
+
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    dialog->setWindowTitle(QStringLiteral("AETHER · 操作指南"));
+    dialog->setModal(false);
+    dialog->setMinimumSize(640, 520);
+    dialog->resize(820, 720);
+    dialog->setStyleSheet(QStringLiteral(
+        "QDialog { background: #09111f; color: #dce8f8; }"
+        "QTextBrowser { background: #0b1424; color: #dce8f8; border: 1px solid #243b59; "
+        "border-radius: 12px; padding: 4px; selection-background-color: #24596a; }"
+        "QPushButton { color: #052126; background: #5bdfe3; border: none; border-radius: 9px; "
+        "padding: 8px 24px; font: 600 12px 'Microsoft YaHei UI'; }"
+        "QPushButton:hover { background: #78f0f2; }"));
+
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+    auto* browser = new QTextBrowser(dialog);
+    browser->setObjectName(QStringLiteral("operationGuideBrowser"));
+    browser->setOpenExternalLinks(false);
+    browser->setHtml(operationGuideHtml());
+    layout->addWidget(browser, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    if (QPushButton* closeButton = buttons->button(QDialogButtonBox::Close)) {
+        closeButton->setText(QStringLiteral("关闭指南"));
+    }
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    operationGuideDialog_ = dialog;
+    connect(dialog, &QObject::destroyed, this, [this]() {
+        operationGuideDialog_ = nullptr;
+    });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::onFrameReady(const QImage& image, const QString& statusText,

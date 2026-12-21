@@ -123,6 +123,8 @@ add_executable(aether_app WIN32
     src/main.cpp
     src/app/MainWindow.cpp
     src/app/MainWindow.h
+    src/app/OperationGuide.cpp
+    src/app/OperationGuide.h
     src/app/ControlPanel.cpp
     src/app/ControlPanel.h
     src/app/CalibrationStore.cpp
@@ -246,6 +248,14 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_vision_tracking_benchmark PRIVATE aether_vision)
     aether_copy_runtime(aether_vision_tracking_benchmark)
+
+    add_executable(aether_operation_guide_tests
+        tests/operation_guide_tests.cpp
+        src/app/OperationGuide.cpp
+        src/app/OperationGuide.h
+    )
+    target_link_libraries(aether_operation_guide_tests PRIVATE aether_vision Qt6::Core)
+    add_test(NAME aether_operation_guide COMMAND aether_operation_guide_tests)
 endif()
 
 # Qt Creator's default NMake/JOM generator on localized MSVC installations can
@@ -265,7 +275,7 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
             aether_renderer_tests aether_calibration_store_tests
             aether_overlay_tests aether_app_runtime_tests
             aether_gesture_timing_experiment aether_gesture_particle_tests
-            aether_vision_tracking_tests)
+            aether_vision_tracking_tests aether_operation_guide_tests)
         if(NOT TARGET ${aether_target})
             continue()
         endif()
