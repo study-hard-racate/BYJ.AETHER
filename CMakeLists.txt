@@ -227,4 +227,40 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_gesture_timing_experiment PRIVATE aether_vision)
     add_test(NAME aether_gesture_timing_experiment COMMAND aether_gesture_timing_experiment)
+
+    add_executable(aether_gesture_particle_tests
+        tests/gesture_particle_integration_tests.cpp
+    )
+    target_link_libraries(aether_gesture_particle_tests PRIVATE aether_vision)
+    add_test(NAME aether_gesture_particle_integration COMMAND aether_gesture_particle_tests)
+endif()
+
+# Qt Creator's default NMake/JOM generator on localized MSVC installations can
+# finish with empty compiler .d files, so editing a shared header may rebuild
+# only some translation units. For ABI-bearing structs that produces mixed old/
+# new layouts and crashes on the first non-empty event vector. Makefile object
+# dependencies do not depend on parsing localized /showIncludes output.
+if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
+    file(GLOB_RECURSE AETHER_HEADER_DEPENDENCIES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/*.h"
+        "${CMAKE_SOURCE_DIR}/src/*.inc"
+    )
+    foreach(aether_target IN ITEMS aether_vision aether_probe aether_app
+            aether_model_tests aether_gesture_tests aether_particle_tests
+            aether_particle_benchmark aether_interaction_tests
+            aether_calibration_tests aether_segmenter_tests
+            aether_renderer_tests aether_calibration_store_tests
+            aether_overlay_tests aether_app_runtime_tests
+            aether_gesture_timing_experiment aether_gesture_particle_tests)
+        if(NOT TARGET ${aether_target})
+            continue()
+        endif()
+        get_target_property(aether_target_sources ${aether_target} SOURCES)
+        foreach(aether_source IN LISTS aether_target_sources)
+            if(aether_source MATCHES "\\.(cpp|cc|cxx)$")
+                set_property(SOURCE "${aether_source}" APPEND PROPERTY
+                    OBJECT_DEPENDS "${AETHER_HEADER_DEPENDENCIES}")
+            endif()
+        endforeach()
+    endforeach()
 endif()

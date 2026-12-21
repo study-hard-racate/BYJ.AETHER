@@ -168,7 +168,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -RunProbe
 
 ### 自动测试
 
-构建后可直接运行全部 11 组 CTest；也可单独运行无界面性能基准与合成手势确认实验：
+构建后可直接运行全部 12 组 CTest；也可单独运行无界面性能基准与合成手势确认实验：
 
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
