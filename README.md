@@ -1,0 +1,194 @@
+# AETHER Windows 实时手势粒子场
+
+本工程使用 **MSVC 2022 + Qt 6.8.3 + OpenCV 4.10.0**，把摄像头、双手 21 点识别、个人手势校准与软件粒子场连成一套可实时体验的 Windows 应用：
+
+- 本地 ONNX 自拍分割生成软人体遮罩；粒子按三维深度进入前景/后景发射层，后景粒子及其 Bloom 会被身体挡住。
+- 浮点 HDR 发射层、三级降采样 Gaussian Bloom、渐隐渐细的爆发拖尾，均以 CPU 软件渲染完成。
+- 右侧“体验调校”可实时调整粒子密度、球体大小、粒子大小、甩出灵敏度、Bloom 和拖尾，并自动保存。
+- “个人手势校准”分别采集握拳、张掌、捏合样本，保守微调特征阈值并持久化到本机。
+
+工程不依赖 ONNX Runtime 和 OpenGL。依赖已放在 `third_party/`，模型已放在 `assets/models/`。
+
+## 目录
+
+```text
+src/vision/   摄像头回退、手掌检测、21 点手部估计、人体分割与软件绘制
+src/gesture/  状态机、姿态特征、三段式采集与个人阈值校准
+src/interaction/ 冻结时的局部抓取、抛动、相机环绕
+src/particles/ 三维粒子世界、前后景发射层、Bloom/拖尾合成与手感参数
+src/probe/    无界面摄像头与模型探针，输出 JSON 报告和标注图
+src/app/      Qt 6 Widgets 实时窗口、调校侧栏与校准档案读写
+tests/        模型、手势、校准、分割、粒子、遮挡/光晕/拖尾与交互测试
+scripts/      构建脚本、分割模型兼容性补丁脚本
+```
+
+Git 仓库保留源码、测试、脚本、模型/测试素材和优化记录。`third_party/`、`build/`、`work/`、个人运行日志及实验截图因体积或隐私原因不进入版本库；克隆后需按本机位置准备 Qt 6.8.3 与 OpenCV 4.10.0，或把现有依赖目录放回相同位置。三个 ONNX 模型与素材许可说明已随 `assets/` 提交，不需要从网络重新下载。
+
+## 构建
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+```
+
+需要运行摄像头探针时：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -RunProbe
+```
+
+## 在 Qt Creator 中打开
+
+新版 **Qt Creator 21.0.1** 已安装在 `third_party\QtCreator`。可用 Kit 和 CMake 配置已写入当前用户的 Qt Creator 默认设置，并创建了桌面与开始菜单快捷方式 `Qt Creator 21.0.1`。以后直接打开快捷方式或 `third_party\QtCreator\bin\qtcreator.exe` 即可，不再需要 `Launch-QtCreator.cmd`。
+
+`third_party\QtCreator\bin` 中已补充 `jom.exe`，启动脚本也会把该目录加入 `PATH`，供 Qt Creator 的默认 `NMake Makefiles JOM` 生成器使用。若之前已经打开 Qt Creator，请先完全关闭旧窗口，再重新双击启动脚本。
+
+1. 等待 CMake 首次配置完成。
+2. 选择 64 位 MSVC 2022 Kit：`Desktop Qt 6.8.3 MSVC2022 64bit`，或只带 MSVC 2022 编译器的 Desktop Kit。
+3. 构建配置选择 `Release`，构建目标选择 `aether_app`，然后运行。
+4. CMake 会自动定位 `third_party` 中的 Qt 6 与 OpenCV，并在构建后自动部署 Qt DLL，因此不需要手工填写 `CMAKE_PREFIX_PATH` 或复制 DLL。
+
+旧版 Qt Creator 4.11.1 仍保留在原 Qt 5 安装目录中，但本工程应使用新安装的 Qt Creator 21.0.1。
+
+如果新窗口中仍看不到可用 Kit，可在“首选项 > Kits”中确认 Desktop Kit 使用 MSVC 2022 x64 的 C/C++ 编译器；Qt 版本可手工添加 `third_party\Qt\6.8.3\msvc2022_64\bin\qmake.exe`。即使不添加 Qt 版本，工程的 CMake 也会自动定位同一目录下的 Qt 6。
+
+构建产物位于 `build\Release`：
+
+- `aether_app.exe`：Qt 实时预览窗口。
+- `aether_probe.exe`：命令行验证工具。
+- `aether_model_tests.exe`：模型加载与形状冒烟测试。
+
+## 验证摄像头和模型
+
+直接运行完整探针：
+
+```powershell
+.\build\Release\aether_probe.exe --camera 0 --width 1280 --height 720 --fps 30 --capture-seconds 3 --inference-seconds 6
+```
+
+探针先只测 3 秒摄像头采集，再运行 6 秒“采集 + 双手模型”管线，并把结果写到：
+
+- `outputs\probe\probe_report.json`
+- `outputs\probe\latest_annotated.jpg`
+
+`latest_annotated.jpg` 保存本次运行中检出最多手部的一帧，避免最后一帧恰好放下手而看不到骨架。
+
+### 已实测结果
+
+当前笔记本的内置摄像头在 `DirectShow 1280×720 MJPG 30fps` 下已经验证：
+
+- 仅摄像头采集：约 29.0 fps。
+- 采集与模型完整管线：约 29.8 fps。
+- 推理期间持续取流：约 30.2 fps。
+- 手掌模型均值约 9.8 ms，手部模型均值约 4.8 ms。
+- 6 秒内 44 帧检出手部，共 70 个有效 21 点结果。
+
+因此默认配置固定为 `1280×720 MJPG`，完整数据见 `outputs/week1_verified_report.md`。
+
+如果不打开摄像头，也可以单独验证模型正向链路：
+
+```powershell
+.\build\Release\aether_probe.exe --image .\assets\testdata\two_open_hands_pexels_2281768.jpg --no-mirror
+```
+
+正常应输出 `palms=2 hands=2`。自动测试 `aether_model_shapes` 也包含该双手图片与镜像左右手标签校验。
+
+可用参数：
+
+```text
+--backend auto|msmf|dshow|any
+--models DIR
+--palm-threshold 0.5
+--hand-threshold 0.8
+--no-inference
+--no-mirror
+--image path-to-hand-image.jpg
+```
+
+## 运行 Qt 预览窗口
+
+最省事的方式是双击根目录的 `Launch-AETHER-Release.cmd`，它只启动已构建的 Release 程序；找不到时才会自动调用构建脚本。
+
+```powershell
+.\build\Release\aether_app.exe
+```
+
+自动运行 5 秒并退出（适合冒烟测试）：
+
+```powershell
+.\build\Release\aether_app.exe --duration 5
+```
+
+运行时操作者面向笔记本屏幕，双手放在画面中下部，避免强逆光。窗口显示镜像画面、21 点骨架、轨迹和状态；右侧为实时调校与个人校准。
+
+实时体验应使用 **Release** 构建。工程内的 Qt Creator 项目配置已把活动构建切到 Release；如果 Qt Creator 之前一直开着，请关闭并重新打开一次。Debug 使用未优化的 Qt/OpenCV 调试库，模型推理会慢很多，仅用于断点调试；v0.2.1 起 Debug 窗口标题、侧栏和状态栏都会明确显示调试构建标记。v0.2.1 还修复了 Debug 下追踪手掌轨迹反复进出画面时，`cv::polylines(std::vector<cv::Point>)` 偶发抛出 `vector too long` / `bad allocation` 并只在状态栏留下“异常结束”的问题：轨迹叠加改为固定 10 点栈数组与指针重载，工作线程异常日志会记录具体阶段、类型和原始原因，错误文本也不再被结束摘要覆盖。
+
+### 低延迟优化（v0.2.2）
+
+- 相机帧复制移出取流锁，并复用工作线程的 `cv::Mat/rgb` 缓冲，减少每帧临时分配。
+- `latest_ui.jpg` 仍由后台单线程落盘，但主程序默认不启用；只有用户勾选“本次运行保存截图”时才克隆并提交图像。
+- Qt 显示增加单帧背压：界面尚未消费上一帧时，工作线程跳过该次 RGB 转换和信号排队，只继续处理最新相机帧，因此迟滞不会越积越多。
+- 人体遮罩改为隔两帧推理并复用缓存，新推理权重提高到 0.62，平均分割开销从约 5–6 ms 降到约 2.5 ms。
+- 相机开启后先预热，只在取流稳定达到 24 fps 以上（最长等待 6.5 秒）后把画面交给实时管线和自动退出计时；本机约 3 秒完成预热，避免开头几秒以 15 fps 明显卡顿。
+- 掌心/捏合点平滑从 0.25 起步提高到 0.42，动态加速上限 0.92；甩动判定窗口缩短到 0.12 秒，净位移门槛从 0.50 调到 0.30 个掌宽，甩出更跟手。
+- 滑块拖动时粒子仍即时更新，但设置文件写入合并为停止操作 280 ms 后的一次落盘，避免拖动时 UI 线程抖动。
+- `ui_run.log` 每秒写入一条 `perf` 记录，包含平均耗时以及 `work/vision/render/seg`、握拳确认、界面排队和首次绘制延迟的 P50/P95，同时按帧号去重统计实际绘制 FPS；退出时另有整轮 `perf_summary`。
+
+### 现场可靠性、隐私与校准质量
+
+- 右侧“现场演示与设备”中的“本次运行保存截图”默认关闭，不写入 QSettings，所以每次启动都会恢复关闭。开启时持续显示保存目录；关闭时先取消待写截图，再等待已经开始的 JPEG 编码结束，界面显示“已停止 · 无待写任务”后才算完成。`aether_probe` 仍按探针用途保存标注图，不属于主程序隐私开关。
+- 摄像头首次被占用时不会终止程序：设备卡片显示原因并启用“重试摄像头”，同时每 2 秒自动重试。运行中断流会暂停动作并自动重连；重连建立新的状态机、轨迹和交互对象，因此必须重新中性解锁，不会沿用旧抓取或自动发射。
+- 关窗不再用 `wait(3000)` 后强行销毁线程。窗口先停止接帧并继续响应，显示当前阻塞阶段；只有工作线程真正返回后才接受关闭和释放对象，因此慢推理、慢写图或驱动阻塞不会被 `QThread` 析构强制终止。
+- `GestureEngine` 现在直接输出解锁失败原因：缺哪一侧、哪只手未放松、双手距离、中性保持进度、握拳确认进度和冻结恢复提示。`OverlayRenderer` 根据同一只读状态画确认环和提示，Qt 层不重复判定手势。
+- 个人校准先锁定采集手并排除身份不明、离框、关键点不可靠的帧；归一化特征连续稳定 3 帧后才收样，历史达到 5 帧后使用带最小容差的 3×MAD 离群门。界面分别显示有效/拒绝帧，失败只重采该姿势并保留此前有效样本；持久化校验失败也不会替换当前配置。
+
+启动后先让双手放松并分开，等待画面左上状态从“等待中性解锁”变为“已解锁 · 空闲”。标准职责下：画面右侧手张合负责聚集/爆炸或甩出，画面左侧手张掌冻结、握拳恢复；冻结时左手捏合环绕，右手捏合抓取局部粒子。`S` 可交换左右职责。
+
+### 画面与手感调校
+
+右侧滑块即时生效，下一次启动会自动恢复：
+
+| 控件 | 作用 | 默认 |
+| --- | --- | --- |
+| 粒子密度 | 活动粒子池大小（5000 粒为 100%） | 82%，4100 粒 |
+| 球体大小 | 握拳聚集后的轨道半径、爆发与冲击波尺度 | 94% |
+| 粒子大小 | 屏幕上的单颗精灵半径 | 82% |
+| 甩出灵敏度 | 同时降低甩出判定门槛，并提高能量球/局部抛动初速度 | 100% |
+| Bloom 光晕 | 聚集、飞行、爆发和冲击波的三级软件光晕 | 62% |
+| 爆发拖尾 | 渐隐、渐细的速度拖尾强度 | 90% |
+
+“人体遮挡”开关可即时比较开启/关闭效果。空闲画面走直接 8 位绘制快速路径（保留逐像素人体遮挡）；能量球、爆发和冲击波出现时才进入浮点 HDR 前后景与 Bloom 路径，保证日常预览帧率。
+
+### 个人手势校准
+
+在右侧“个人手势校准”中依次点击握拳、张掌、捏合的“采集”。每次只让一只手做出目标姿势并保持约 1.5 秒，界面会显示有效/拒绝帧数、进度和具体暂停原因。采集手一旦锁定，另一只手的干扰不会切换样本来源；三种姿势各至少 8 帧有效样本后“应用个人阈值”才会启用。
+
+校准只微调分类器中的个人数值边界：握拳/张掌的指尖到掌心均值与拇指比例、捏合的进入/退出距离以及食指/拇指下限；手指数量、伸直度结构和 300 ms 丢手保持不被样本覆盖。结果相对默认值的移动被限制在安全范围内，并保留捏合回差。原始样本和阈值保存在 `%APPDATA%` 的本机 `gesture_calibration.json`，不会上传；可随时“恢复默认”。
+
+快捷键：`S` 左右职责互换；`F11` 全屏/恢复；`H` 收起/展开调校侧栏；冻结时 `← → ↑ ↓` 微调观察角度。
+
+### 自动测试
+
+构建后可直接运行全部 11 组 CTest；也可单独运行无界面性能基准与合成手势确认实验：
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\aether_particle_benchmark.exe outputs\experience_preview
+.\build\Release\aether_gesture_timing_experiment.exe --output outputs\optimization\gesture_timing_experiment.csv
+```
+
+本轮优化、隐私开关验收、实机延迟和合成实验数据见 `outputs/optimization/optimization_report.md`；早期功能实现见 `outputs/experience_improvement_report.md`。
+
+## 当前实现说明
+
+- 摄像头优先尝试 `DirectShow 1280×720 MJPG`，再回退到无压缩格式、`640×480` 和 `MSMF`。
+- 采集由独立线程持续读取，只把最新帧交给推理，避免模型耗时降低摄像头取流频率。
+- 手掌模型采用 192×192 NHWC 输入、2016 个 anchors、sigmoid 分数与 NMS。
+- 手部模型采用 224×224 NHWC 输入，移植了 OpenCV Zoo 的裁剪、旋转、坐标反变换和四输出解码。
+- 手掌、手部与自拍分割均使用本地 ONNX 模型和 OpenCV DNN CPU 后端，不依赖 ONNX Runtime、OpenGL 或网络。
+- 已接入掌心轨迹平滑、掌宽中位数归一化、握拳/张掌/捏合分类、中性姿势解锁、300 ms 丢手保持和左右手身份保持。
+- 实时窗口会显示解锁进度、左右手姿态、掌心平滑点和短轨迹；完整规则见 `outputs/gesture_state_machine_report.md`。
+- 粒子世界最大容量 8000、默认激活 4100，60 Hz 固定步长；密度改变时动态增删活动池，正在聚集的能量球会安全移除被关闭的成员。
+- 自拍分割输入 `256×144`，输出 `144×256` 概率图；AETHER 做概率区间平滑、时间混合、软边羽化并放大到摄像头分辨率。`selfie_segmentation_landscape.onnx` 仅修正了 OpenCV 4.10 不识别的旧式 `Upsample` 模式属性，权重未变，来源与哈希见 `assets/models/NOTICE.md`。
+- `SoftwareRenderer` 将负相机深度粒子写入后景发射层，正深度粒子写入前景发射层；后景基色与光晕统一乘以 `1 - personAlpha`，所以边缘是连续的软遮挡。
+- Bloom 使用 1/4、1/8、1/16 三个尺度的浮点 Gaussian 模糊后重建；拖尾对每颗粒子沿速度反向采样 3–14 个渐淡、渐细的软精灵，不再使用固定长度粗拖尾。
+- 模型目录标注 Apache 2.0；手掌 anchors 与预处理/后处理逻辑改编自 OpenCV Zoo，自拍分割来自 Google MediaPipe Selfie Segmentation 的 Apache-2.0 ONNX 转换并做了 OpenCV 兼容补丁。

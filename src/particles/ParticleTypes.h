@@ -1,0 +1,87 @@
+#pragma once
+
+#include <opencv2/core.hpp>
+
+#include <cstdint>
+#include <vector>
+
+namespace aether::particles {
+
+enum class ParticleState : std::uint8_t {
+    Ambient,
+    Gathered,
+    Launched,
+    Exploding,
+};
+
+enum class BallPhase : std::uint8_t {
+    Inactive,
+    Gathering,
+    Launched,
+};
+
+enum class GatherRelease : std::uint8_t {
+    Explode,
+    Launch,
+    Dissipate,
+};
+
+struct Particle {
+    cv::Vec3f position{};
+    cv::Vec3f velocity{};
+    cv::Vec3f savedVelocity{};
+    cv::Vec3f ambientHome{};
+    cv::Vec3f launchOffset{};
+
+    ParticleState state = ParticleState::Ambient;
+    int groupId = 0;
+    float ageSec = 0.0F;
+    float lifetimeSec = 0.0F;
+    float brightness = 0.6F;
+    float baseBrightness = 0.35F;
+    float sizeWorld = 0.012F;
+
+    float driftPhaseX = 0.0F;
+    float driftPhaseY = 0.0F;
+    float driftPhaseZ = 0.0F;
+    float driftSpeed = 0.3F;
+    float driftAmplitude = 0.03F;
+
+    float orbitRadius = 0.2F;
+    float orbitAngle = 0.0F;
+    float orbitAngularSpeed = 1.0F;
+    float orbitElevation = 0.0F;
+    float twinklePhase = 0.0F;
+    bool hasSavedVelocity = false;
+    bool locallyActive = false;
+};
+
+struct Shockwave {
+    bool active = false;
+    cv::Vec3f center{};
+    float ageSec = 0.0F;
+    float lifetimeSec = 0.5F;
+    float maxRadius = 0.9F;
+};
+
+struct BallGroup {
+    BallPhase phase = BallPhase::Inactive;
+    int groupId = 0;
+    cv::Vec3f center{};
+    cv::Vec3f velocity{};
+    float ageSec = 0.0F;
+    float flightDurationSec = 0.65F;
+    std::vector<int> members;
+};
+
+struct ParticleWorldStats {
+    int ambientCount = 0;
+    int gatheredCount = 0;
+    int launchedCount = 0;
+    int explodingCount = 0;
+    float charge = 0.0F;
+    bool frozen = false;
+    double sceneTimeSec = 0.0;
+};
+
+}  // namespace aether::particles

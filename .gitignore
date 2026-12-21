@@ -1,0 +1,16 @@
+/build/
+/work/
+/third_party/
+/.qtcreator/
+/.qtcreator-ready/
+*.log
+*.obj
+*.user
+*.suo
+
+# Experiment artifacts stay local, except the reproducible optimization record.
+/outputs/*
+!/outputs/optimization/
+/outputs/optimization/*
+!/outputs/optimization/gesture_timing_experiment.csv
+!/outputs/optimization/optimization_report.md

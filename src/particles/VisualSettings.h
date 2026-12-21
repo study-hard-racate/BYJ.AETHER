@@ -1,0 +1,18 @@
+#pragma once
+
+namespace aether::particles {
+
+// Shared by the control panel, the simulation and the software renderer.
+// The defaults were tuned against the built-in 1280x720 camera image so the
+// camera stays readable while the energy orb remains the visual focus.
+struct VisualTuning {
+    float densityScale = 0.82F;       // 1.0 = 5000 simulated particles
+    float orbSizeScale = 0.94F;       // gathered / launched orb radius
+    float particleSizeScale = 0.82F;  // projected sprite radius
+    float flingSensitivity = 1.00F;   // release / throw gesture sensitivity
+    float bloomStrength = 0.62F;      // software bloom amount
+    float trailStrength = 0.90F;      // softened velocity trail amount
+    bool occlusionEnabled = true;
+};
+
+}  // namespace aether::particles

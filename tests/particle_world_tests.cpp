@@ -1,0 +1,207 @@
+#include "gesture/GestureTypes.h"
+#include "particles/Camera3D.h"
+#include "particles/ParticleWorld.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace aether::particles;
+namespace gesture = aether::gesture;
+
+void require(bool condition, const std::string& message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+gesture::GestureEvent makeEvent(gesture::GestureEventType type) {
+    gesture::GestureEvent event;
+    event.type = type;
+    return event;
+}
+
+void beginGather(ParticleWorld& world, const cv::Vec3f& target) {
+    world.setPalmTargetWorld(target, true);
+    gesture::GestureSnapshot snapshot;
+    world.handleGestureEvents({makeEvent(gesture::GestureEventType::RightGatherStarted)}, snapshot);
+}
+
+float averageDistance(const std::vector<Particle>& particles, const std::vector<int>& members,
+                      const cv::Vec3f& center) {
+    double sum = 0.0;
+    for (int index : members) {
+        const cv::Vec3f delta = particles[static_cast<std::size_t>(index)].position - center;
+        sum += std::sqrt(delta.dot(delta));
+    }
+    return members.empty() ? 0.0F : static_cast<float>(sum / static_cast<double>(members.size()));
+}
+
+void testPoolAndAmbientDeterminism() {
+    ParticleWorld first(500, 12345U);
+    ParticleWorld second(500, 12345U);
+    require(first.stats().ambientCount == 500, "pool was not initialized as ambient particles");
+    for (int i = 0; i < 180; ++i) {
+        first.stepFixed();
+        second.stepFixed();
+    }
+    for (std::size_t i = 0; i < first.particles().size(); ++i) {
+        require(cv::norm(first.particles()[i].position - second.particles()[i].position) < 1.0e-7,
+                "ambient simulation is not deterministic for a fixed seed");
+    }
+}
+
+void testGatherAndExplosion() {
+    ParticleWorld world(2000, 42U);
+    const cv::Vec3f target{0.25F, 0.08F, 0.0F};
+    beginGather(world, target);
+    const BallGroup& ball = world.ball();
+    require(ball.phase == BallPhase::Gathering && ball.members.size() == 1600,
+            "gather did not select the configured nearby particle group");
+    const float before = averageDistance(world.particles(), ball.members, target);
+    const std::vector<int> members = ball.members;
+    for (int i = 0; i < 60; ++i) {
+        world.stepFixed();
+    }
+    const float gathered = averageDistance(world.particles(), members, target);
+    require(gathered < before * 0.72F, "gathered particles did not converge on the palm target");
+    const ParticleWorldStats gatherStats = world.stats();
+    require(gatherStats.gatheredCount == 1600 && gatherStats.ambientCount == 400 &&
+                gatherStats.charge > 0.60F,
+            "gather state counts or charge are incorrect");
+
+    gesture::GestureSnapshot snapshot;
+    world.handleGestureEvents({makeEvent(gesture::GestureEventType::RightReleaseExplode)}, snapshot);
+    require(world.ball().phase == BallPhase::Inactive, "energy ball remained active after explosion");
+    require(world.stats().explodingCount == 1600, "explosion did not release gathered particles");
+    require(std::any_of(world.shockwaves().begin(), world.shockwaves().end(),
+                        [](const Shockwave& wave) { return wave.active; }),
+            "explosion did not spawn a shockwave");
+    const float radiusBefore = averageDistance(world.particles(), members, target);
+    for (int i = 0; i < 12; ++i) {
+        world.stepFixed();
+    }
+    const float radiusAfter = averageDistance(world.particles(), members, target);
+    require(radiusAfter > radiusBefore * 1.20F, "explosion particles did not expand outward");
+
+    for (int i = 0; i < 260; ++i) {
+        world.stepFixed();
+    }
+    const ParticleWorldStats recycled = world.stats();
+    require(recycled.explodingCount == 0 && recycled.ambientCount == 2000,
+            "expired explosion particles did not return to the fixed pool");
+}
+
+void testLaunchFlightAndBurst() {
+    ParticleWorld world(2000, 7U);
+    Camera3D camera;
+    world.setCamera(camera);
+    beginGather(world, {0.0F, 0.0F, 0.0F});
+    for (int i = 0; i < 45; ++i) {
+        world.stepFixed();
+    }
+
+    gesture::GestureEvent launch = makeEvent(gesture::GestureEventType::RightReleaseLaunch);
+    launch.motion.valid = true;
+    launch.motion.directionPxPerSec = {520.0F, -260.0F};
+    launch.motion.averageSpeedPalmWidthsPerSec = 4.2F;
+    gesture::GestureSnapshot snapshot;
+    world.handleGestureEvents({launch}, snapshot);
+    require(world.ball().phase == BallPhase::Launched, "launch event did not enter flight phase");
+    const cv::Vec3f startCenter = world.ball().center;
+    require(world.stats().launchedCount == 1600, "launched group has wrong particle count");
+    for (int i = 0; i < 12; ++i) {
+        world.stepFixed();
+    }
+    require(world.ball().center[0] > startCenter[0] + 0.15F &&
+                world.ball().center[1] > startCenter[1] + 0.05F,
+            "launched energy ball did not follow the gesture direction");
+
+    for (int i = 0; i < 36; ++i) {
+        world.stepFixed();
+    }
+    require(world.ball().phase == BallPhase::Inactive, "launched ball did not burst after flight");
+    require(world.stats().launchedCount == 0 && world.stats().explodingCount == 1600,
+            "launched particles did not transition to explosion");
+}
+
+void testFreezeContinuity() {
+    ParticleWorld continuous(800, 99U);
+    ParticleWorld paused(800, 99U);
+    for (ParticleWorld* world : {&continuous, &paused}) {
+        beginGather(*world, {0.1F, -0.05F, 0.0F});
+        for (int i = 0; i < 30; ++i) {
+            world->stepFixed();
+        }
+        gesture::GestureSnapshot snapshot;
+        world->handleGestureEvents({makeEvent(gesture::GestureEventType::RightReleaseExplode)}, snapshot);
+        for (int i = 0; i < 10; ++i) {
+            world->stepFixed();
+        }
+    }
+
+    for (int i = 0; i < 100; ++i) {
+        continuous.stepFixed();
+    }
+
+    paused.setFrozen(true);
+    paused.advance(10.0);
+    paused.stepFixed();
+    paused.setFrozen(false);
+    for (int i = 0; i < 100; ++i) {
+        paused.stepFixed();
+    }
+
+    require(std::abs(continuous.stats().sceneTimeSec - paused.stats().sceneTimeSec) < 1.0e-9,
+            "scene clocks diverged after freeze/resume");
+    for (std::size_t i = 0; i < continuous.particles().size(); ++i) {
+        const Particle& a = continuous.particles()[i];
+        const Particle& b = paused.particles()[i];
+        require(cv::norm(a.position - b.position) < 2.0e-5F &&
+                    cv::norm(a.velocity - b.velocity) < 2.0e-5F,
+                "particle state diverged after freeze/resume");
+        require(a.state == b.state && std::abs(a.ageSec - b.ageSec) < 1.0e-6F &&
+                    std::abs(a.lifetimeSec - b.lifetimeSec) < 1.0e-6F,
+                "particle timers or states changed during freeze");
+    }
+    for (std::size_t i = 0; i < continuous.shockwaves().size(); ++i) {
+        require(std::abs(continuous.shockwaves()[i].ageSec - paused.shockwaves()[i].ageSec) < 1.0e-6F,
+                "shockwave timer changed during freeze");
+    }
+}
+
+void testCameraRoundTrip() {
+    Camera3D camera;
+    camera.yawRad = 0.21F;
+    camera.pitchRad = -0.09F;
+    const cv::Point2f pixel{931.0F, 247.0F};
+    const cv::Vec3f world = camera.unprojectToPlaneZ(pixel, 1280, 720, -0.15F);
+    require(std::abs(world[2] + 0.15F) < 1.0e-4F, "unprojection missed the requested depth plane");
+    const ProjectedPoint projected = camera.project(world, 1280, 720);
+    require(projected.visible && std::abs(projected.screen.x - pixel.x) < 0.02F &&
+                std::abs(projected.screen.y - pixel.y) < 0.02F,
+            "camera projection/unprojection round trip failed");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        testPoolAndAmbientDeterminism();
+        testGatherAndExplosion();
+        testLaunchFlightAndBurst();
+        testFreezeContinuity();
+        testCameraRoundTrip();
+        std::cout << "Particle world tests passed: deterministic pool, palm gather, explosion, "
+                     "directed launch, burst, freeze continuity and camera projection.\n";
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "Particle world test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}

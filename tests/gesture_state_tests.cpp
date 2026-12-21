@@ -1,0 +1,477 @@
+#include "gesture/GestureEngine.h"
+#include "gesture/HandPosture.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using aether::HandLandmarks;
+using namespace aether::gesture;
+
+struct Point {
+    float x;
+    float y;
+};
+
+using Shape = std::array<Point, 21>;
+
+const Shape kOpen{{
+    {0, 70}, {-60, 55}, {-75, 35}, {-88, 18}, {-90, 5},
+    {-45, 20}, {-47, -10}, {-50, -40}, {-53, -70},
+    {-15, 0}, {-16, -30}, {-17, -60}, {-18, -90},
+    {15, 2}, {17, -28}, {20, -58}, {23, -88},
+    {45, 20}, {50, -5}, {56, -30}, {62, -55},
+}};
+
+const Shape kFist{{
+    {0, 70}, {-55, 55}, {-60, 40}, {-35, 30}, {-20, 32},
+    {-45, 20}, {-45, 5}, {-35, 8}, {-25, 10},
+    {-15, 0}, {-15, -12}, {-5, -8}, {2, 5},
+    {15, 2}, {15, -10}, {22, -3}, {25, 10},
+    {45, 20}, {42, 5}, {34, 8}, {25, 15},
+}};
+
+const Shape kNeutral{{
+    {0, 70}, {-55, 55}, {-68, 40}, {-65, 28}, {-55, 18},
+    {-45, 20}, {-46, -5}, {-43, -28}, {-36, -48},
+    {-15, 0}, {-15, -25}, {-13, -45}, {-10, -62},
+    {15, 2}, {15, -23}, {16, -43}, {20, -58},
+    {45, 20}, {45, -4}, {47, -22}, {52, -38},
+}};
+
+const Shape kPinch{{
+    {0, 70}, {-55, 55}, {-68, 40}, {-52, 15}, {-32, -42},
+    {-45, 20}, {-45, -5}, {-42, -28}, {-36, -48},
+    {-15, 0}, {-16, -30}, {-17, -60}, {-18, -90},
+    {15, 2}, {17, -28}, {20, -58}, {23, -88},
+    {45, 20}, {45, -4}, {47, -22}, {52, -38},
+}};
+
+void require(bool condition, const std::string& message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+HandLandmarks makeHand(HandSide side, const Shape& shape, float centerX, float centerY,
+                       float scale = 1.0F) {
+    HandLandmarks hand;
+    for (std::size_t i = 0; i < shape.size(); ++i) {
+        hand.screen[i] = cv::Point3f(centerX + shape[i].x * scale,
+                                     centerY + shape[i].y * scale, 0.0F);
+        hand.world[i] = hand.screen[i] * 0.001F;
+    }
+    hand.handedness = side == HandSide::Right ? 0.95F : 0.05F;
+    hand.confidence = 0.99F;
+    return hand;
+}
+
+std::vector<HandLandmarks> neutralPair(float t, float leftOffset = 0.0F,
+                                       float rightOffset = 0.0F) {
+    (void)t;
+    return {
+        makeHand(HandSide::Left, kNeutral, 260.0F + leftOffset, 360.0F),
+        makeHand(HandSide::Right, kNeutral, 740.0F + rightOffset, 360.0F),
+    };
+}
+
+bool hasEvent(const GestureSnapshot& snapshot, GestureEventType type) {
+    for (const GestureEvent& event : snapshot.events) {
+        if (event.type == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int countEvent(const GestureSnapshot& snapshot, GestureEventType type) {
+    int count = 0;
+    for (const GestureEvent& event : snapshot.events) {
+        if (event.type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void advanceNeutral(GestureEngine& engine, double& time, int frames,
+                    const std::vector<HandLandmarks>& hands = {}) {
+    const auto defaultHands = neutralPair(0.0F);
+    const auto& chosen = hands.empty() ? defaultHands : hands;
+    for (int i = 0; i < frames; ++i) {
+        engine.update(time, chosen);
+        time += 1.0 / 30.0;
+    }
+}
+
+void testPostureClassification() {
+    const auto classify = [](const Shape& shape, float scale) {
+        const HandLandmarks hand = makeHand(HandSide::Right, shape, 500.0F, 300.0F, scale);
+        const HandFeatures features = extractHandFeatures(hand, 0.0F);
+        return classifyHandPosture(features, HandPosture::Unknown);
+    };
+    require(classify(kOpen, 1.0F) == HandPosture::Open, "canonical open palm not classified as Open");
+    require(classify(kFist, 1.0F) == HandPosture::Fist, "canonical fist not classified as Fist");
+    require(classify(kNeutral, 1.0F) == HandPosture::Neutral,
+            "canonical relaxed hand not classified as Neutral");
+    require(classify(kPinch, 1.0F) == HandPosture::Pinch,
+            "canonical pinch not classified as Pinch");
+
+    require(classify(kOpen, 0.55F) == HandPosture::Open, "scale changed Open classification");
+    require(classify(kFist, 1.65F) == HandPosture::Fist, "scale changed Fist classification");
+    require(classify(kPinch, 0.65F) == HandPosture::Pinch, "scale changed Pinch classification");
+    require(classify(kNeutral, 1.55F) == HandPosture::Neutral,
+            "scale changed Neutral classification");
+
+    const HandLandmarks half = makeHand(HandSide::Right, kOpen, 500.0F, 300.0F, 0.5F);
+    const HandLandmarks full = makeHand(HandSide::Right, kOpen, 500.0F, 300.0F, 1.0F);
+    const HandFeatures halfFeatures = extractHandFeatures(half, 0.0F);
+    const HandFeatures fullFeatures = extractHandFeatures(full, 0.0F);
+    require(std::abs(halfFeatures.meanTipToPalmRatio - fullFeatures.meanTipToPalmRatio) < 0.02F,
+            "palm-width normalization is not scale invariant");
+    require(std::abs(halfFeatures.pinchDistanceRatio - fullFeatures.pinchDistanceRatio) < 0.02F,
+            "pinch ratio is not scale invariant");
+}
+
+void testNeutralUnlock() {
+    GestureEngine engine;
+    double time = 0.0;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, neutralPair(static_cast<float>(time)));
+        time += 1.0 / 30.0;
+    }
+    require(!snapshot.unlocked && snapshot.unlockProgress > 0.0F,
+            "unlock should require sustained neutral posture");
+    require(!hasEvent(snapshot, GestureEventType::Unlocked), "unlocked event fired too early");
+
+    snapshot = engine.update(0.30, neutralPair(0.30F));
+    require(snapshot.unlocked, "neutral posture did not unlock after 250 ms");
+    require(hasEvent(snapshot, GestureEventType::Unlocked), "Unlocked event missing");
+
+    engine.reset();
+    std::vector<HandLandmarks> openHands{
+        makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+        makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+    };
+    engine.update(0.0, openHands);
+    engine.update(0.5, openHands);
+    snapshot = engine.update(1.2, openHands);
+    require(!snapshot.unlocked, "open hands at startup must not unlock the state machine");
+
+    engine.reset();
+    std::vector<HandLandmarks> oneHand{
+        makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+    };
+    engine.update(0.0, oneHand);
+    snapshot = engine.update(1.0, oneHand);
+    require(!snapshot.unlocked, "single hand must not unlock the two-hand state machine");
+    require(snapshot.guidance.type == GestureGuidance::NeedBothHands &&
+                snapshot.guidance.missingLeft,
+            "single-hand failure did not identify the missing left control input");
+}
+
+void unlockEngine(GestureEngine& engine, double& time) {
+    advanceNeutral(engine, time, 12);
+    const GestureSnapshot snapshot = engine.update(time, neutralPair(static_cast<float>(time)));
+    time += 1.0 / 30.0;
+    require(snapshot.unlocked, "helper failed to unlock engine");
+}
+
+void testReleaseClassification() {
+    GestureEngine launchEngine;
+    double time = 0.0;
+    unlockEngine(launchEngine, time);
+
+    bool gatherSeen = false;
+    bool confirmationMeasured = false;
+    for (int i = 0; i < 7; ++i) {
+        std::vector<HandLandmarks> hands{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 740.0F + static_cast<float>(i) * 14.0F, 360.0F),
+        };
+        const GestureSnapshot snapshot = launchEngine.update(time, hands);
+        gatherSeen = gatherSeen || hasEvent(snapshot, GestureEventType::RightGatherStarted);
+        for (const GestureEvent& event : snapshot.events) {
+            if (event.type == GestureEventType::RightGatherStarted) {
+                confirmationMeasured = event.confirmationDurationSec >= 0.17 &&
+                                       event.confirmationDurationSec <= 0.24;
+            }
+        }
+        time += 1.0 / 30.0;
+    }
+    require(gatherSeen, "right fist did not start gathering");
+    require(confirmationMeasured,
+            "gather event did not expose the raw-fist confirmation duration");
+
+    bool launchSeen = false;
+    bool launchIntent = false;
+    for (int i = 0; i < 7; ++i) {
+        std::vector<HandLandmarks> hands{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 824.0F + static_cast<float>(i) * 2.0F, 360.0F),
+        };
+        const GestureSnapshot releaseSnapshot = launchEngine.update(time, hands);
+        for (const GestureEvent& event : releaseSnapshot.events) {
+            if (event.type == GestureEventType::RightReleaseLaunch) {
+                launchSeen = true;
+                launchIntent = launchIntent ||
+                               (event.releaseIntent == ReleaseIntent::Launch &&
+                                event.motion.valid &&
+                                event.motion.averageSpeedPalmWidthsPerSec >= 3.0F);
+            }
+        }
+        time += 1.0 / 30.0;
+    }
+    require(launchSeen,
+            "fast pre-open palm motion did not produce launch release");
+    require(launchIntent, "launch event is missing valid palm trajectory metrics");
+    GestureSnapshot heldSnapshot;
+    for (int i = 0; i < 5; ++i) {
+        std::vector<HandLandmarks> hands{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 836.0F, 360.0F),
+        };
+        heldSnapshot = launchEngine.update(time, hands);
+        time += 1.0 / 30.0;
+    }
+    require(!hasEvent(heldSnapshot, GestureEventType::RightReleaseLaunch) &&
+                !hasEvent(heldSnapshot, GestureEventType::RightReleaseExplode),
+            "a held open hand released more than once");
+
+    GestureEngine explodeEngine;
+    time = 0.0;
+    unlockEngine(explodeEngine, time);
+    for (int i = 0; i < 7; ++i) {
+        std::vector<HandLandmarks> hands{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 740.0F, 360.0F),
+        };
+        explodeEngine.update(time, hands);
+        time += 1.0 / 30.0;
+    }
+    GestureSnapshot explodeSnapshot;
+    for (int i = 0; i < 7; ++i) {
+        std::vector<HandLandmarks> hands{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        };
+        explodeSnapshot = explodeEngine.update(time, hands);
+        time += 1.0 / 30.0;
+    }
+    require(hasEvent(explodeSnapshot, GestureEventType::RightReleaseExplode),
+            "stationary fist release did not produce explosion event");
+}
+
+void testFreezeAndPinchEvents() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 7; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.mode == InteractionMode::Frozen &&
+                hasEvent(snapshot, GestureEventType::LeftFreeze),
+            "left open did not freeze the scene");
+
+    for (int i = 0; i < 15; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+        require(!hasEvent(snapshot, GestureEventType::LeftFreeze),
+                "continuous open palm retriggered freeze");
+    }
+
+    bool sawPinchStarted = false;
+    for (int i = 0; i < 6; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kPinch, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        sawPinchStarted = sawPinchStarted ||
+                          hasEvent(snapshot, GestureEventType::LeftPinchStarted);
+        time += 1.0 / 30.0;
+    }
+    require(sawPinchStarted && snapshot.mode == InteractionMode::Frozen,
+            "left pinch was not reported while frozen");
+
+    bool sawUnfreeze = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        sawUnfreeze = sawUnfreeze || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        time += 1.0 / 30.0;
+    }
+    require(sawUnfreeze && snapshot.mode == InteractionMode::Idle,
+            "left fist did not resume the scene");
+}
+
+void testLossHoldAndIdentity() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    for (int i = 0; i < 5; ++i) {
+        engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    GestureSnapshot snapshot = engine.update(time, {
+        makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+    });
+    require(snapshot.right.active && snapshot.right.recentlyLost,
+            "short hand loss was not held for 300 ms");
+
+    time += 0.36;
+    snapshot = engine.update(time, {
+        makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+    });
+    require(!snapshot.right.active && !snapshot.right.recentlyLost &&
+                snapshot.right.confirmedPosture == HandPosture::Unknown,
+            "long hand loss did not suspend the input");
+
+    std::vector<HandLandmarks> swappedLabels{
+        makeHand(HandSide::Right, kNeutral, 260.0F, 360.0F),
+        makeHand(HandSide::Left, kNeutral, 740.0F, 360.0F),
+    };
+    time += 0.1;
+    snapshot = engine.update(time, swappedLabels);
+    require(std::abs(snapshot.left.palmCenterPx.x - 260.0F) < 15.0F &&
+                std::abs(snapshot.right.palmCenterPx.x - 740.0F) < 15.0F,
+            "previous palm positions did not prevent an identity swap");
+}
+
+void testReleaseSurvivesUnknownGap() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    bool gatherSeen = false;
+    for (int i = 0; i < 7; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 740.0F, 360.0F),
+        });
+        gatherSeen = gatherSeen || hasEvent(snapshot, GestureEventType::RightGatherStarted);
+        time += 1.0 / 30.0;
+    }
+    require(gatherSeen, "unknown-gap test could not start gathering");
+
+    HandLandmarks unknown = makeHand(HandSide::Right, kOpen, 740.0F, 360.0F);
+    for (cv::Point3f& point : unknown.screen) point = {0.0F, 0.0F, 0.0F};
+    for (int i = 0; i < 7; ++i) {
+        engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F), unknown,
+        });
+        time += 1.0 / 30.0;
+    }
+
+    bool released = false;
+    for (int i = 0; i < 8; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        released = released || hasEvent(snapshot, GestureEventType::RightReleaseExplode) ||
+                   hasEvent(snapshot, GestureEventType::RightReleaseLaunch);
+        time += 1.0 / 30.0;
+    }
+    require(released, "confirmed fist -> unknown -> open did not release gathering state");
+    const GestureSnapshot snapshot = engine.update(time, {
+        makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+        makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+    });
+    require(snapshot.mode == InteractionMode::Idle,
+            "state remained stuck in right_gathering after open confirmation");
+}
+
+void testFrozenReleaseIsConsumed() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    bool gatherSeen = false;
+    for (int i = 0; i < 7; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 740.0F, 360.0F),
+        });
+        gatherSeen = gatherSeen || hasEvent(snapshot, GestureEventType::RightGatherStarted);
+        time += 1.0 / 30.0;
+    }
+    require(gatherSeen, "frozen-release test could not start gathering");
+
+    bool froze = false;
+    for (int i = 0; i < 7; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 740.0F, 360.0F),
+        });
+        froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(froze, "frozen-release test could not freeze scene");
+
+    for (int i = 0; i < 7; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
+        });
+        require(snapshot.mode == InteractionMode::Frozen,
+                "right-hand release broke active freeze");
+        require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
+                    !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
+                "right-hand release was emitted while scene was frozen");
+        time += 1.0 / 30.0;
+    }
+
+    bool unfreezed = false;
+    for (int i = 0; i < 8; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
+        });
+        unfreezed = unfreezed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
+                    !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
+                "consumed frozen release was emitted after unfreeze");
+        time += 1.0 / 30.0;
+    }
+    require(unfreezed, "left fist did not unfreeze after consumed right release");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        testPostureClassification();
+        testNeutralUnlock();
+        testReleaseClassification();
+        testFreezeAndPinchEvents();
+        testLossHoldAndIdentity();
+        testReleaseSurvivesUnknownGap();
+        testFrozenReleaseIsConsumed();
+        std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
+                     "trajectory release, freeze/unfreeze, pinch, loss hold, identity and "
+                     "frozen-release consumption.\n";
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "Gesture state test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
