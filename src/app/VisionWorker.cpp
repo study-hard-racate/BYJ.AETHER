@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
@@ -424,6 +425,10 @@ void VisionWorker::run() {
                          .arg(grabber.measuredFps(), 0, 'f', 1)
                          .arg(std::chrono::duration<double>(Clock::now() - warmupStart).count(),
                               0, 'f', 2));
+        // Every camera session starts with a full palm refresh. Reusing a box
+        // from a disconnected session could point at unrelated pixels after
+        // the device reopens.
+        engine.resetTracking();
 
         emit cameraStateChanged(QStringLiteral("ready"),
                                 QStringLiteral("摄像头已连接，正在运行实时管线。"), false);
@@ -534,6 +539,9 @@ void VisionWorker::run() {
         double perfTotalMs = 0.0;
         int perfFrames = 0;
         int perfSkippedDisplays = 0;
+        int perfPalmDetections = 0;
+        int perfPalmReuseFrames = 0;
+        int perfTrackingFallbacks = 0;
         double lastPerfLogSec = 0.0;
         double nextPerfLogSec = 1.0;
         const auto flushPerformanceLog = [&](double nowSec) {
@@ -546,7 +554,7 @@ void VisionWorker::run() {
             const double framesDenominator = static_cast<double>(perfFrames);
             const PerformanceWindow window = telemetry_.takeWindow(windowSec);
             const QString line = QStringLiteral(
-                "perf fps=%1 cam=%2 painted=%3 work=%4ms vision=%5ms seg=%6ms render=%7ms overlay=%8ms artifact=%9ms display=%10ms skipped=%11 | work_p50=%12 work_p95=%13 vision_p50=%14 vision_p95=%15 render_p50=%16 render_p95=%17 seg_p50=%18 seg_p95=%19 confirm_p50=%20 confirm_p95=%21 queue_p50=%22 queue_p95=%23 latency_p50=%24 latency_p95=%25 worker_frames=%26 painted_frames=%27")
+                "perf fps=%1 cam=%2 painted=%3 work=%4ms vision=%5ms seg=%6ms render=%7ms overlay=%8ms artifact=%9ms display=%10ms skipped=%11 | work_p50=%12 work_p95=%13 vision_p50=%14 vision_p95=%15 render_p50=%16 render_p95=%17 seg_p50=%18 seg_p95=%19 confirm_p50=%20 confirm_p95=%21 queue_p50=%22 queue_p95=%23 latency_p50=%24 latency_p95=%25 worker_frames=%26 painted_frames=%27 palm_runs=%28 palm_reuse_frames=%29 track_fallbacks=%30 palm_p50=%31 palm_p95=%32 hand_p50=%33 hand_p95=%34")
                 .arg(smoothedFps, 0, 'f', 1)
                 .arg(grabber.measuredFps(), 0, 'f', 1)
                 .arg(window.paintedFps, 0, 'f', 1)
@@ -573,7 +581,14 @@ void VisionWorker::run() {
                 .arg(window.appLatency.p50, 0, 'f', 2)
                 .arg(window.appLatency.p95, 0, 'f', 2)
                 .arg(window.workerFrames)
-                .arg(window.paintedFrames);
+                .arg(window.paintedFrames)
+                .arg(perfPalmDetections)
+                .arg(perfPalmReuseFrames)
+                .arg(perfTrackingFallbacks)
+                .arg(window.palmModel.p50, 0, 'f', 2)
+                .arg(window.palmModel.p95, 0, 'f', 2)
+                .arg(window.handModel.p50, 0, 'f', 2)
+                .arg(window.handModel.p95, 0, 'f', 2);
             appendRunLog(config_.outputDir, line);
             perfVisionMs = 0.0;
             perfSegmentationMs = 0.0;
@@ -584,6 +599,9 @@ void VisionWorker::run() {
             perfTotalMs = 0.0;
             perfFrames = 0;
             perfSkippedDisplays = 0;
+            perfPalmDetections = 0;
+            perfPalmReuseFrames = 0;
+            perfTrackingFallbacks = 0;
         };
 
         bool cameraDisconnected = false;
@@ -626,7 +644,24 @@ void VisionWorker::run() {
 
             activeStageCode_.store(5, std::memory_order_relaxed);
             failureStage = QStringLiteral("hand inference");
+            const double schedulingFps = grabber.measuredFps();
+            if (schedulingFps > 1.0) {
+                // Aim for 8-12 full palm refreshes per second independent of
+                // camera cadence: 30 FPS -> every 3 frames, 15 FPS -> every 2,
+                // 60 FPS -> every 5, while low-rate cameras refresh every frame.
+                const int refreshInterval = std::clamp(
+                    static_cast<int>(std::ceil(schedulingFps / 12.0)), 1, 6);
+                engine.setPalmDetectionInterval(refreshInterval);
+            }
             FrameAnalysis analysis = engine.analyze(frame, config_.mirror);
+            if (analysis.palmDetectionRan) {
+                ++perfPalmDetections;
+            } else {
+                ++perfPalmReuseFrames;
+            }
+            if (analysis.trackingFallback) {
+                ++perfTrackingFallbacks;
+            }
             frameVisionMs = std::chrono::duration<double, std::milli>(
                                 Clock::now() - frameWorkStart)
                                 .count();
@@ -660,6 +695,9 @@ void VisionWorker::run() {
             metrics.pipelineFps = smoothedFps;
             metrics.palmMs = analysis.palmMs;
             metrics.handMs = analysis.handMs;
+            metrics.palmDetectionRan = analysis.palmDetectionRan;
+            metrics.palmsReused = analysis.palmsReused;
+            metrics.trackingFallback = analysis.trackingFallback;
             failureStage = QStringLiteral("gesture state update");
             const gesture::GestureSnapshot gestureState =
                 gestureEngine.update(elapsed, analysis.hands);
@@ -889,7 +927,11 @@ void VisionWorker::run() {
                     static_cast<int>(std::lround(frameWorkMs)),
                     static_cast<int>(std::lround(frameVisionMs)),
                     static_cast<int>(std::lround(frameRenderMs)),
-                    static_cast<int>(std::lround(frameSegmentationMs)), true);
+                    static_cast<int>(std::lround(frameSegmentationMs)),
+                    static_cast<int>(std::lround(analysis.palmMs)),
+                    analysis.palmDetectionRan,
+                    static_cast<int>(std::lround(analysis.handMs)),
+                    analysis.attemptedHands > 0, true);
                 flushPerformanceLog(elapsed);
                 continue;
             }
@@ -1064,7 +1106,11 @@ void VisionWorker::run() {
                 static_cast<int>(std::lround(frameWorkMs)),
                 static_cast<int>(std::lround(frameVisionMs)),
                 static_cast<int>(std::lround(frameRenderMs)),
-                static_cast<int>(std::lround(frameSegmentationMs)), false);
+                static_cast<int>(std::lround(frameSegmentationMs)),
+                static_cast<int>(std::lround(analysis.palmMs)),
+                analysis.palmDetectionRan,
+                static_cast<int>(std::lround(analysis.handMs)),
+                analysis.attemptedHands > 0, false);
             ++perfFrames;
             flushPerformanceLog(elapsed);
         }
@@ -1094,7 +1140,7 @@ void VisionWorker::run() {
         appendRunLog(
             config_.outputDir,
             QStringLiteral(
-                "perf_summary worker_frames=%1 painted_frames=%2 skipped=%3 work_p50=%4 work_p95=%5 vision_p95=%6 render_p95=%7 seg_p95=%8 confirm_p95=%9 queue_p95=%10 latency_p50=%11 latency_p95=%12")
+                "perf_summary worker_frames=%1 painted_frames=%2 skipped=%3 work_p50=%4 work_p95=%5 vision_p95=%6 render_p95=%7 seg_p95=%8 confirm_p95=%9 queue_p95=%10 latency_p50=%11 latency_p95=%12 palm_p95=%13 hand_p95=%14")
                 .arg(runSummary.workerFrames)
                 .arg(runSummary.paintedFrames)
                 .arg(runSummary.skippedDisplays)
@@ -1106,7 +1152,9 @@ void VisionWorker::run() {
                 .arg(runSummary.run.gestureConfirmation.p95, 0, 'f', 1)
                 .arg(runSummary.run.queue.p95, 0, 'f', 2)
                 .arg(runSummary.run.appLatency.p50, 0, 'f', 2)
-                .arg(runSummary.run.appLatency.p95, 0, 'f', 2));
+                .arg(runSummary.run.appLatency.p95, 0, 'f', 2)
+                .arg(runSummary.run.palmModel.p95, 0, 'f', 2)
+                .arg(runSummary.run.handModel.p95, 0, 'f', 2));
         const QString summary = QStringLiteral(
             "结束：处理 %1 帧，其中 %2 帧检测到手部；截图保存%3；输出目录 %4")
             .arg(totalFrames)

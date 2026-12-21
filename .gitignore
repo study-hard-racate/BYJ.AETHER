@@ -14,3 +14,4 @@
 /outputs/optimization/*
 !/outputs/optimization/gesture_timing_experiment.csv
 !/outputs/optimization/optimization_report.md
+!/outputs/optimization/vision_tracking_benchmark.csv

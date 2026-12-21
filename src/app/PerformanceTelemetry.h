@@ -18,6 +18,8 @@ struct PerformanceWindow {
     MetricSummary vision;
     MetricSummary render;
     MetricSummary segmentation;
+    MetricSummary palmModel;
+    MetricSummary handModel;
     MetricSummary gestureConfirmation;
     MetricSummary queue;
     MetricSummary appLatency;
@@ -44,6 +46,7 @@ public:
     PerformanceTelemetry();
 
     void recordWorkerFrame(int workMs, int visionMs, int renderMs, int segmentationMs,
+                           int palmMs, bool palmRan, int handMs, bool handRan,
                            bool skippedDisplay);
     void recordGestureConfirmation(int confirmationMs);
     void recordQueue(int queueMs);
@@ -61,6 +64,8 @@ private:
         std::vector<int> vision;
         std::vector<int> render;
         std::vector<int> segmentation;
+        std::vector<int> palmModel;
+        std::vector<int> handModel;
         std::vector<int> confirmation;
         std::vector<int> queue;
         std::vector<int> appLatency;

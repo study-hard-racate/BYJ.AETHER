@@ -132,6 +132,8 @@ void testTelemetryQuantilesAndActualPaintedRate() {
     PerformanceTelemetry telemetry;
     for (int value = 1; value <= 100; ++value) {
         telemetry.recordWorkerFrame(value, value / 2, value / 4, value / 8,
+                                    value, value % 3 == 0,
+                                    value / 2, value % 2 == 0,
                                     value % 10 == 0);
         telemetry.recordQueue(value * 2);
         if (value % 2 == 0) {
@@ -145,6 +147,9 @@ void testTelemetryQuantilesAndActualPaintedRate() {
             "work P50/P95 were not computed from the full sample window");
     require(window.vision.p50 == 25.0 && window.render.p95 == 23.0,
             "vision/render quantiles are incorrect");
+    require(window.palmModel.count == 33 && window.handModel.count == 50 &&
+                window.palmModel.p95 == 96.0 && window.handModel.p95 == 48.0,
+            "model-only execution samples were not separated from reused frames");
     require(window.queue.p95 == 190.0 && window.appLatency.p50 == 150.0 &&
                 window.appLatency.p95 == 288.0,
             "queue/app-latency quantiles are incorrect");

@@ -233,6 +233,19 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_gesture_particle_tests PRIVATE aether_vision)
     add_test(NAME aether_gesture_particle_integration COMMAND aether_gesture_particle_tests)
+
+    add_executable(aether_vision_tracking_tests
+        tests/vision_tracking_tests.cpp
+    )
+    target_link_libraries(aether_vision_tracking_tests PRIVATE aether_vision)
+    aether_copy_runtime(aether_vision_tracking_tests)
+    add_test(NAME aether_vision_tracking COMMAND aether_vision_tracking_tests)
+
+    add_executable(aether_vision_tracking_benchmark
+        tests/vision_tracking_benchmark.cpp
+    )
+    target_link_libraries(aether_vision_tracking_benchmark PRIVATE aether_vision)
+    aether_copy_runtime(aether_vision_tracking_benchmark)
 endif()
 
 # Qt Creator's default NMake/JOM generator on localized MSVC installations can
@@ -251,7 +264,8 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
             aether_calibration_tests aether_segmenter_tests
             aether_renderer_tests aether_calibration_store_tests
             aether_overlay_tests aether_app_runtime_tests
-            aether_gesture_timing_experiment aether_gesture_particle_tests)
+            aether_gesture_timing_experiment aether_gesture_particle_tests
+            aether_vision_tracking_tests)
         if(NOT TARGET ${aether_target})
             continue()
         endif()

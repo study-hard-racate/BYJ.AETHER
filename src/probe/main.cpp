@@ -293,6 +293,9 @@ struct RunSummary {
     int framesWithPalms = 0;
     int framesWithHands = 0;
     int palmDetections = 0;
+    int palmDetectionRuns = 0;
+    int palmReuseFrames = 0;
+    int trackingFallbacks = 0;
     int attemptedHands = 0;
     int validHandResults = 0;
     int maxHands = 0;
@@ -379,6 +382,9 @@ void writeCameraReport(const Options& options, const std::filesystem::path& mode
            << "    \"frames_with_palms\": " << summary.framesWithPalms << ",\n"
            << "    \"frames_with_hands\": " << summary.framesWithHands << ",\n"
            << "    \"palm_detections\": " << summary.palmDetections << ",\n"
+            << "    \"palm_detection_runs\": " << summary.palmDetectionRuns << ",\n"
+            << "    \"palm_reuse_frames\": " << summary.palmReuseFrames << ",\n"
+            << "    \"tracking_fallbacks\": " << summary.trackingFallbacks << ",\n"
            << "    \"attempted_hand_estimates\": " << summary.attemptedHands << ",\n"
            << "    \"valid_hand_results\": " << summary.validHandResults << ",\n"
            << "    \"max_hands_in_frame\": " << summary.maxHands << ",\n"
@@ -452,6 +458,9 @@ int main(int argc, char** argv) {
             metrics.mirrored = options.mirror;
             metrics.palmMs = analysis.palmMs;
             metrics.handMs = analysis.handMs;
+            metrics.palmDetectionRan = analysis.palmDetectionRan;
+            metrics.palmsReused = analysis.palmsReused;
+            metrics.trackingFallback = analysis.trackingFallback;
             aether::drawOverlay(image, analysis, metrics, &gestureSnapshot);
             const std::filesystem::path annotated = outputDir / "latest_annotated.jpg";
             cv::imwrite(annotated.string(), image);
@@ -555,6 +564,14 @@ int main(int argc, char** argv) {
                 }
                 ++summary.inferenceFrames;
                 summary.palmDetections += static_cast<int>(analysis.palms.size());
+                if (analysis.palmDetectionRan) {
+                    ++summary.palmDetectionRuns;
+                } else {
+                    ++summary.palmReuseFrames;
+                }
+                if (analysis.trackingFallback) {
+                    ++summary.trackingFallbacks;
+                }
                 summary.attemptedHands += analysis.attemptedHands;
                 summary.validHandResults += static_cast<int>(analysis.hands.size());
                 summary.maxHands = std::max(summary.maxHands, static_cast<int>(analysis.hands.size()));
@@ -587,6 +604,9 @@ int main(int argc, char** argv) {
                 metrics.mirrored = options.mirror;
                 metrics.palmMs = analysis.palmMs;
                 metrics.handMs = analysis.handMs;
+                metrics.palmDetectionRan = analysis.palmDetectionRan;
+                metrics.palmsReused = analysis.palmsReused;
+                metrics.trackingFallback = analysis.trackingFallback;
                 metrics.pipelineFps = summary.inferenceFrames > 1 && frameDone > 0.0
                                           ? static_cast<double>(summary.inferenceFrames - 1) / frameDone
                                           : 0.0;
@@ -626,6 +646,9 @@ int main(int argc, char** argv) {
                       << " ms p95=" << summary.pipelineMs.p95 << " ms\n"
                       << "Palm: mean=" << summary.palmMs.mean << " ms p95=" << summary.palmMs.p95 << " ms\n"
                       << "Hand: mean=" << summary.handMs.mean << " ms p95=" << summary.handMs.p95 << " ms\n"
+                      << "Palm detector: runs=" << summary.palmDetectionRuns
+                      << " reuse_frames=" << summary.palmReuseFrames
+                      << " fallbacks=" << summary.trackingFallbacks << '\n'
                       << "Hands observed: frames=" << summary.framesWithHands
                       << " valid_results=" << summary.validHandResults
                       << " left=" << summary.leftLabels << " right=" << summary.rightLabels << '\n';

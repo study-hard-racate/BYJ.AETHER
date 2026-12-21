@@ -17,6 +17,8 @@ PerformanceTelemetry::PerformanceTelemetry() {
     window_.vision.reserve(kWindowCapacity);
     window_.render.reserve(kWindowCapacity);
     window_.segmentation.reserve(kWindowCapacity);
+    window_.palmModel.reserve(kWindowCapacity);
+    window_.handModel.reserve(kWindowCapacity);
     window_.confirmation.reserve(kWindowCapacity);
     window_.queue.reserve(kWindowCapacity);
     window_.appLatency.reserve(kWindowCapacity);
@@ -24,6 +26,8 @@ PerformanceTelemetry::PerformanceTelemetry() {
     run_.vision.reserve(kRunCapacity);
     run_.render.reserve(kRunCapacity);
     run_.segmentation.reserve(kRunCapacity);
+    run_.palmModel.reserve(kRunCapacity);
+    run_.handModel.reserve(kRunCapacity);
     run_.confirmation.reserve(kRunCapacity);
     run_.queue.reserve(kRunCapacity);
     run_.appLatency.reserve(kRunCapacity);
@@ -42,7 +46,8 @@ void PerformanceTelemetry::appendBounded(std::vector<int>& samples, int value,
 }
 
 void PerformanceTelemetry::recordWorkerFrame(int workMs, int visionMs, int renderMs,
-                                             int segmentationMs, bool skippedDisplay) {
+                                             int segmentationMs, int palmMs, bool palmRan,
+                                             int handMs, bool handRan, bool skippedDisplay) {
     const int work = clampedMilliseconds(workMs);
     const int vision = clampedMilliseconds(visionMs);
     const int render = clampedMilliseconds(renderMs);
@@ -54,6 +59,12 @@ void PerformanceTelemetry::recordWorkerFrame(int workMs, int visionMs, int rende
         appendBounded(samples->vision, vision, capacity);
         appendBounded(samples->render, render, capacity);
         appendBounded(samples->segmentation, segmentation, capacity);
+        if (palmRan) {
+            appendBounded(samples->palmModel, clampedMilliseconds(palmMs), capacity);
+        }
+        if (handRan) {
+            appendBounded(samples->handModel, clampedMilliseconds(handMs), capacity);
+        }
         ++samples->workerFrames;
         if (skippedDisplay) {
             ++samples->skippedDisplays;
@@ -115,6 +126,8 @@ PerformanceWindow PerformanceTelemetry::summarizeWindow(WindowSamples samples,
     result.vision = summarize(std::move(samples.vision));
     result.render = summarize(std::move(samples.render));
     result.segmentation = summarize(std::move(samples.segmentation));
+    result.palmModel = summarize(std::move(samples.palmModel));
+    result.handModel = summarize(std::move(samples.handModel));
     result.gestureConfirmation = summarize(std::move(samples.confirmation));
     result.queue = summarize(std::move(samples.queue));
     result.appLatency = summarize(std::move(samples.appLatency));
@@ -135,6 +148,8 @@ PerformanceWindow PerformanceTelemetry::takeWindow(double elapsedSeconds) {
     window_.vision.reserve(kWindowCapacity);
     window_.render.reserve(kWindowCapacity);
     window_.segmentation.reserve(kWindowCapacity);
+    window_.palmModel.reserve(kWindowCapacity);
+    window_.handModel.reserve(kWindowCapacity);
     window_.confirmation.reserve(kWindowCapacity);
     window_.queue.reserve(kWindowCapacity);
     window_.appLatency.reserve(kWindowCapacity);

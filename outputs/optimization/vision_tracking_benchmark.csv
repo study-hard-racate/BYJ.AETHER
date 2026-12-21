@@ -1,0 +1,5 @@
+palm_interval,effective_hz_at_30fps,frames,expected_hands,open_hands,full_palm_runs,palm_reuse_frames,fallbacks,total_mean_ms,total_p50_ms,total_p95_ms,palm_mean_ms,hand_mean_ms,process_fps
+1,30,180,360,360,180,0,0,33.2615,33.2323,34.7115,9.14202,24.1183,30.0636
+2,15,180,360,360,90,90,0,28.6497,25.9023,35.2645,4.74731,23.9012,34.9029
+3,10,180,360,360,60,120,0,27.1866,24.2219,35.2614,3.21435,23.971,36.781
+4,7.5,180,360,360,45,135,0,25.9289,23.7291,33.7735,2.29191,23.6357,38.5655

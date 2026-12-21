@@ -21,11 +21,12 @@
 
 ## 2. 自动测试
 
-Release CTest：**12/12 通过**。原有 9 组继续通过，新增：
+Release CTest：**13/13 通过**。原有 9 组继续通过，新增：
 
 - `aether_app_runtime`：截图默认关闭、替换待写帧、关闭排空、活动写图阻塞 3.15 秒时 `stop()` 不提前返回、重开再关闭、P50/P95 与去重后的实际绘制 FPS。
 - `aether_gesture_timing_experiment`：三档握拳保持时间在 15/24/30 FPS 下的合成回放。
 - `aether_gesture_particle_integration`：`GestureEngine` 的 `Unlocked` 与 `RightGatherStarted` 事件直接交给 `ParticleWorld`，覆盖跨模块结构体 ABI 和事件消费。
+- `aether_vision_tracking`：Palm 每 3 帧刷新、两帧复用；小幅平移后的 Hand 关键点跟随；跟踪失效时同帧回退全图检测；关闭节流时保持逐帧兼容。
 
 校准测试新增并通过五类回归：稳定样本、错误单帧、另一只手干扰、连续相同值（零 MAD）、有效帧不足；同时验证 3×MAD 离群门、身份歧义、关键点不可靠，以及失败重采后旧配置和旧有效样本不变。
 
@@ -99,4 +100,23 @@ Release CTest：**12/12 通过**。原有 9 组继续通过，新增：
 
 Qt Creator 默认 `NMake Makefiles JOM` 在本机中文 MSVC 环境下生成的对象 `.d` 依赖文件为 0 字节，共享头文件变化时没有重编译全部包含者。给 `GestureSnapshot` 增加反馈字段后，`VisionWorker`/`GestureEngine` 使用新布局，而旧 `ParticleWorld.cpp.obj` 仍按旧偏移读取 `events`；启动与预热阶段事件为空不会暴露，首次发生 `Unlocked` 非空事件时读到野指针并以 `0xC0000005` 崩溃。
 
-修复方式是仅在 JOM 生成器下由 CMake 为所有 C++ 目标显式添加 `src/*.h`、`*.inc` 的 `OBJECT_DEPENDS`，不再依赖失效的本地化 `/showIncludes` 扫描。Qt Creator 构建目录已执行 clean 后全量重建，并新增 `aether_gesture_particle_integration` 直接覆盖该事件链。复测 Qt Creator 产物连续运行 25 秒正常退出，脚本 Release 构建与其各自 CTest 均为 12/12 通过。
+修复方式是仅在 JOM 生成器下由 CMake 为所有 C++ 目标显式添加 `src/*.h`、`*.inc` 的 `OBJECT_DEPENDS`，不再依赖失效的本地化 `/showIncludes` 扫描。Qt Creator 构建目录已执行 clean 后全量重建，并新增 `aether_gesture_particle_integration` 直接覆盖该事件链。复测 Qt Creator 产物连续运行 25 秒正常退出，脚本 Release 构建与其各自 CTest 均为 13/13 通过。
+
+## 9. 视觉推理与跟踪降频
+
+`VisionEngine` 现在以约 8～12 Hz 运行整帧 Palm 检测，30 FPS 下默认每 3 帧一次；复用帧不运行 Palm，只用上一帧 Hand 21 点中的 `[0,5,9,13,17,1,2]` 重建 7 点掌部框，再运行 Hand 模型。Hand 更新仍保持每帧，避免把 180 ms 握拳确认之外再引入明显的跟踪量化延迟。若复用框上的 Hand 置信度不足或漏手，同一帧立即执行全图 Palm 重检并清掉旧轨迹。
+
+受控对照使用真实双手图片和逐步小幅平移，每组 180 帧、8 次预热，所有组均保持 360/360 个张掌分类，回退为 0：
+
+| Palm 间隔 | 30 FPS 下频率 | 每帧视觉 mean / P50 / P95 | Palm mean | Hand mean | 处理等效 FPS | 全图 P / 复用 / 回退 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 每帧 | 30.00 Hz | 33.26 / 33.23 / 34.71 ms | 9.14 ms | 24.12 ms | 30.06 | 180 / 0 / 0 |
+| 每 2 帧 | 15.00 Hz | 28.65 / 25.90 / 35.26 ms | 4.75 ms | 23.90 ms | 34.90 | 90 / 90 / 0 |
+| 每 3 帧（默认） | 10.00 Hz | 27.19 / 24.22 / 35.26 ms | 3.21 ms | 23.97 ms | 36.78 | 60 / 120 / 0 |
+| 每 4 帧 | 7.50 Hz | 25.93 / 23.73 / 33.77 ms | 2.29 ms | 23.64 ms | 38.57 | 45 / 135 / 0 |
+
+默认每 3 帧使视觉平均耗时降低 18.3%，中位数降低 27.1%，Palm 平均成本降低 64.9%。P95 没有同步下降，因为产生全图刷新或 Hand 重试的帧仍集中在少数慢帧；Hand 模型每帧约 24 ms，已成为下一阶段首要成本。选择每 3 帧而不是每 4 帧，是保留更频繁的全图纠偏并维持约 10 Hz。原始数据见 `outputs/optimization/vision_tracking_benchmark.csv`。
+
+真实摄像头 20 秒空闲回放（镜头内无手，7500 粒持久化设置）日志显示每窗口约 `palm_runs=10`、`palm_reuse_frames=20`、`track_fallbacks=0`，实际绘制约 29～30 fps，整轮 `work` P95 19 ms、`vision` P95 9 ms；此前同机空闲样本约为 `work` P95 23 ms、`vision` P11 ms。该实机样本只验证无手时的降频行为，双手每帧 Hand 持续更新的数据来自上面的受控基准。
+
+`perf` 进一步分开记录仅在实际运行模型时采样的 `palm_p50/palm_p95` 与 `hand_p50/hand_p95`，避免复用帧的零值稀释模型成本；12 秒复测的汇总为 Palm P95 10 ms、Hand P95 7 ms（该样本仅短暂出现一次回退/手部尝试，因此 Hand 只有少量有效样本，不能代替双手持续入镜测试）。

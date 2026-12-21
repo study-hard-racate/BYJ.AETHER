@@ -73,7 +73,9 @@ int main(int argc, char** argv) {
         aether::PalmDetector detector(palm, 0.9F);
         require(detector.anchorCount() == 2016, "Palm anchor count must be 2016");
 
-        aether::VisionEngine engine(palm, hand, 0.5F, 0.8F);
+        // Static smoke images are independent inputs; exercise the model
+        // contract on every call. Temporal palm reuse is covered separately.
+        aether::VisionEngine engine(palm, hand, 0.5F, 0.8F, 1);
 
         cv::Mat black(720, 1280, CV_8UC3, cv::Scalar(0, 0, 0));
         const auto blackStart = std::chrono::steady_clock::now();

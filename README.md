@@ -128,10 +128,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -RunProbe
 - `latest_ui.jpg` 仍由后台单线程落盘，但主程序默认不启用；只有用户勾选“本次运行保存截图”时才克隆并提交图像。
 - Qt 显示增加单帧背压：界面尚未消费上一帧时，工作线程跳过该次 RGB 转换和信号排队，只继续处理最新相机帧，因此迟滞不会越积越多。
 - 人体遮罩改为隔两帧推理并复用缓存，新推理权重提高到 0.62，平均分割开销从约 5–6 ms 降到约 2.5 ms。
+- Palm 全图检测不再每帧执行：根据摄像头实测帧率把刷新频率稳定在约 8～12 Hz（30 FPS 时每 3 帧一次），中间帧用 Hand 输出的 7 个掌部点更新跟踪框并继续运行 Hand 模型；跟踪手估计失败时同帧回退全图 Palm 重检。稳定双手基准中视觉平均耗时从 33.26 ms 降到 27.19 ms，Palm 开销从 9.14 ms 降到 3.21 ms，360/360 个结果仍保持张掌分类。`perf` 同时记录 `palm_runs`、`palm_reuse_frames` 与 `track_fallbacks`。
 - 相机开启后先预热，只在取流稳定达到 24 fps 以上（最长等待 6.5 秒）后把画面交给实时管线和自动退出计时；本机约 3 秒完成预热，避免开头几秒以 15 fps 明显卡顿。
 - 掌心/捏合点平滑从 0.25 起步提高到 0.42，动态加速上限 0.92；甩动判定窗口缩短到 0.12 秒，净位移门槛从 0.50 调到 0.30 个掌宽，甩出更跟手。
 - 滑块拖动时粒子仍即时更新，但设置文件写入合并为停止操作 280 ms 后的一次落盘，避免拖动时 UI 线程抖动。
-- `ui_run.log` 每秒写入一条 `perf` 记录，包含平均耗时以及 `work/vision/render/seg`、握拳确认、界面排队和首次绘制延迟的 P50/P95，同时按帧号去重统计实际绘制 FPS；退出时另有整轮 `perf_summary`。
+- `ui_run.log` 每秒写入一条 `perf` 记录，包含平均耗时以及 `work/vision/render/seg`、仅在实际执行时采样的 Palm/Hand 模型、握拳确认、界面排队和首次绘制延迟的 P50/P95，同时按帧号去重统计实际绘制 FPS；退出时另有整轮 `perf_summary`。
 
 ### 现场可靠性、隐私与校准质量
 
@@ -168,12 +169,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -RunProbe
 
 ### 自动测试
 
-构建后可直接运行全部 12 组 CTest；也可单独运行无界面性能基准与合成手势确认实验：
+构建后可直接运行全部 13 组 CTest；也可单独运行无界面性能基准、视觉跟踪对照与合成手势确认实验：
 
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
 .\build\Release\aether_particle_benchmark.exe outputs\experience_preview
 .\build\Release\aether_gesture_timing_experiment.exe --output outputs\optimization\gesture_timing_experiment.csv
+.\build\Release\aether_vision_tracking_benchmark.exe --frames 180 --output outputs\optimization\vision_tracking_benchmark.csv
 ```
 
 本轮优化、隐私开关验收、实机延迟和合成实验数据见 `outputs/optimization/optimization_report.md`；早期功能实现见 `outputs/experience_improvement_report.md`。

@@ -37,6 +37,9 @@ struct FrameAnalysis {
     double handMs = 0.0;
     int attemptedHands = 0;
     bool modelsRan = false;
+    bool palmDetectionRan = false;
+    int palmsReused = 0;
+    bool trackingFallback = false;
 };
 
 struct FrameMetrics {
@@ -46,6 +49,9 @@ struct FrameMetrics {
     double handMs = 0.0;
     bool inferenceEnabled = true;
     bool mirrored = true;
+    bool palmDetectionRan = true;
+    int palmsReused = 0;
+    bool trackingFallback = false;
 };
 
 }  // namespace aether

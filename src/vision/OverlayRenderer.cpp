@@ -195,11 +195,16 @@ void drawOverlay(cv::Mat& bgrImage, const FrameAnalysis& analysis,
         return;
     }
 
-    const std::string topLine = cv::format(
-        "pipeline %.1f fps | palm %.1f ms | hands %.1f ms",
-        metrics.pipelineFps,
-        metrics.inferenceEnabled ? metrics.palmMs : 0.0,
-        metrics.inferenceEnabled ? metrics.handMs : 0.0);
+    const std::string palmTiming = !metrics.inferenceEnabled
+                                       ? std::string("off")
+                                       : metrics.palmDetectionRan
+                                             ? cv::format("%.1f ms", metrics.palmMs)
+                                             : cv::format("reuse %d (%s)", metrics.palmsReused,
+                                                          metrics.trackingFallback ? "fallback" : "tracked");
+    const std::string topLine = "pipeline " +
+        cv::format("%.1f fps | palm %s | hands %.1f ms", metrics.pipelineFps,
+                   palmTiming.c_str(),
+                   metrics.inferenceEnabled ? metrics.handMs : 0.0);
     const std::string modelLine = metrics.inferenceEnabled
         ? cv::format("palms %d | hands %d/21 | %s preview",
                      static_cast<int>(analysis.palms.size()),
