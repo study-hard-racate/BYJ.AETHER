@@ -2,6 +2,8 @@
 #include "particles/Camera3D.h"
 #include "particles/D3D11Renderer.h"
 #include "particles/ParticleWorld.h"
+#include "particles/SoftwareRenderer.h"
+#include "render_metrics.h"
 
 #include <opencv2/core.hpp>
 
@@ -126,6 +128,64 @@ void testBloomAndGrade(D3D11Renderer& renderer) {
             "GPU video grade did not lift an underexposed camera frame");
 }
 
+void testSameFrameBackendParityAndImpact(D3D11Renderer& gpu) {
+    ParticleWorld world(2400, 0xA37E2026ULL);
+    world.setPalmTargetWorld({0.0F, 0.08F, 0.0F}, true);
+    for (int i = 0; i < 60; ++i) world.stepFixed();
+
+    SoftwareRenderer cpu;
+    const VisualTuning tuning{};
+    const auto compareSameStep = [&](const std::string& label, bool checkCore) {
+        const cv::Mat base(720, 1280, CV_8UC3, cv::Scalar(16, 22, 32));
+        cv::Mat cpuFrame = base.clone();
+        cv::Mat gpuFrame = base.clone();
+        cpu.render(cpuFrame, world, tuning, cv::Mat{});
+        require(gpu.render(gpuFrame, world, tuning, cv::Mat{}, D3D11Renderer::VideoGrade{}),
+                label + " same-step GPU render failed");
+        const auto frameBrightness = [](const cv::Mat& frame) {
+            const cv::Scalar mean = cv::mean(frame);
+            return (mean[0] + mean[1] + mean[2]) / 3.0;
+        };
+        const double ratio = frameBrightness(cpuFrame) /
+                             std::max(0.001, frameBrightness(gpuFrame));
+        const double mae = blurredMeanAbsoluteDifference(cpuFrame, gpuFrame);
+        cv::Point2f center(640.0F, 360.0F);
+        if (world.ball().phase != BallPhase::Inactive) {
+            center = world.camera().project(world.ball().center, 1280, 720).screen;
+        }
+        const CenterMetrics cpuCenter = measureCenter(cpuFrame, center, 20);
+        const CenterMetrics gpuCenter = measureCenter(gpuFrame, center, 20);
+        std::cout << label << " same-step: mean CPU/GPU=" << ratio << " blurred MAE=" << mae
+                  << " white CPU/GPU=" << cpuCenter.whiteRatio() << "/" << gpuCenter.whiteRatio()
+                  << " warm CPU/GPU=" << cpuCenter.warmRatio() << "/" << gpuCenter.warmRatio() << '\n';
+        require(ratio > 0.70 && ratio < 1.35,
+                label + " same-step CPU/GPU brightness diverged");
+        require(mae < 18.0, label + " same-step CPU/GPU blurred images diverged");
+        if (checkCore) {
+            require(cpuCenter.whiteRatio() < 0.20 && gpuCenter.whiteRatio() < 0.20,
+                    "same-step gather core still bleaches to white");
+            require(cpuCenter.warmRatio() > 0.25 && gpuCenter.warmRatio() > 0.25,
+                    "same-step gather core is not warm on both backends");
+            require(std::abs(cpuCenter.whiteRatio() - gpuCenter.whiteRatio()) < 0.15,
+                    "same-step gather white ratio differs too much between backends");
+        }
+    };
+
+    compareSameStep("ambient", false);
+    gesture::GestureSnapshot snapshot;
+    world.handleGestureEvents({event(gesture::GestureEventType::RightGatherStarted)}, snapshot);
+    for (int i = 0; i < 120; ++i) world.stepFixed();
+    compareSameStep("gather", true);
+
+    world.handleGestureEvents({event(gesture::GestureEventType::RightReleaseExplode)}, snapshot);
+    for (int i = 0; i < 4; ++i) world.stepFixed();
+    require(world.stats().impactPulse > 0.50,
+            "release did not produce a measurable impact pulse");
+    compareSameStep("explode", false);
+    require(gpu.lastStats().rings == 2,
+            "one shockwave did not produce the core+halo double band");
+}
+
 }  // namespace
 
 int main() {
@@ -138,8 +198,10 @@ int main() {
     try {
         testOcclusionAndDepth(renderer);
         testBloomAndGrade(renderer);
+        testSameFrameBackendParityAndImpact(renderer);
         std::cout << "D3D11 backend tests passed on " << renderer.adapterName()
-                  << ": soft occlusion, depth, emissive halo and GPU video grade.\n";
+                  << ": soft occlusion, depth, halo, video grade, same-step CPU/GPU parity, "
+                     "warm core, impact pulse and double shockwave band.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "D3D11 backend test failed: " << exception.what() << '\n';

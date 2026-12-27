@@ -4,6 +4,8 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 namespace aether::particles::look {
@@ -75,18 +77,23 @@ inline RoleStyle roleStyle(ParticleVisualRole role, float brightness, float char
     return style;
 }
 
+constexpr float kGatherShellInnerRatio = 0.60F;
+
 struct GlowLayer {
     float radiusScale = 1.0F;
     float energy = 0.0F;
     Rgb color;
+    // Fraction of the support radius left empty; used by the cold shell.
+    float innerRatio = 0.0F;
 };
 
-// Nebula heartbeat at the gather centre: incandescent core, cool shell and a
-// wide haze that bleeds into bloom. Radii are multiples of the orb core radius.
+// Nebula heartbeat at the gather centre: incandescent core, hollow cool shell
+// and a wide haze that bleeds into bloom. The hollow shell cannot add cold
+// light on top of the warm core.
 constexpr GlowLayer kGatherGlow[] = {
-    {0.62F, 0.40F, {0.40F, 0.78F, 1.00F}},
-    {1.90F, 0.24F, {0.92F, 0.66F, 0.34F}},
-    {4.00F, 0.070F, {0.50F, 0.38F, 0.26F}},
+    {0.86F, 0.30F, {0.34F, 0.70F, 1.00F}, 0.0F},
+    {1.90F, 0.24F, {0.92F, 0.66F, 0.34F}, kGatherShellInnerRatio},
+    {4.00F, 0.040F, {0.50F, 0.38F, 0.26F}, 0.0F},
 };
 constexpr std::size_t kGatherGlowCount = sizeof(kGatherGlow) / sizeof(kGatherGlow[0]);
 
@@ -94,6 +101,25 @@ constexpr std::size_t kGatherGlowCount = sizeof(kGatherGlow) / sizeof(kGatherGlo
 // bokeh keep the same three-depth balance regardless of renderer.
 constexpr float kAmbientBokehRadiusPx = 14.0F;
 constexpr float kAmbientRadiusPx = 8.0F;
+// radiusPx is the outer support radius, never a half-width or a Gaussian sigma.
+// CPU and GPU both clamp to this minimum before rasterisation.
+constexpr float kMinSpriteRadiusPx = 1.0F;
+
+// Same radial kernel on both backends. A hollow layer remaps its remaining
+// radial interval to the solid kernel and eases in from the shared inner edge.
+inline float spriteWeight(float normalizedRadius, float innerRatio) {
+    if (normalizedRadius < 0.0F || normalizedRadius >= 1.0F) return 0.0F;
+    float radial = normalizedRadius;
+    float fadeIn = 1.0F;
+    if (innerRatio > 0.0F) {
+        if (normalizedRadius <= innerRatio || innerRatio >= 1.0F) return 0.0F;
+        radial = (normalizedRadius - innerRatio) / (1.0F - innerRatio);
+        const float t = std::min(1.0F, radial / 0.18F);
+        fadeIn = t * t * (3.0F - 2.0F * t);
+    }
+    const float r2 = radial * radial;
+    return std::exp(-4.15F * r2) * (1.0F - r2) * (1.0F - r2) * fadeIn;
+}
 
 // Short burst flash at the release point.
 constexpr GlowLayer kImpactGlow[] = {

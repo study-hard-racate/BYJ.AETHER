@@ -45,7 +45,7 @@ bool loadFullscreenPreference() {
     return settings.value(QStringLiteral("display/fullscreen"), true).toBool();
 }
 
-particles::VisualTuning loadVisualTuning() {
+particles::VisualTuning readVisualTuning() {
     particles::VisualTuning tuning;
     QSettings settings = visualSettings();
     settings.beginGroup(QStringLiteral("visual"));
@@ -395,7 +395,11 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     connect(worker_, &QObject::destroyed, this, [this]() { worker_ = nullptr; });
 }
 
-void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) const {
+particles::VisualTuning MainWindow::loadVisualTuning() {
+    return readVisualTuning();
+}
+
+void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {
     QSettings settings = visualSettings();
     settings.beginGroup(QStringLiteral("visual"));
     settings.setValue(QStringLiteral("densityScale"), tuning.densityScale);

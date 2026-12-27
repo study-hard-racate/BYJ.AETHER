@@ -29,7 +29,7 @@ private:
         std::vector<float> weights;
     };
 
-    const Sprite& selectSprite(float radiusPx) const;
+    const Sprite& selectSprite(float radiusPx, bool hollow = false) const;
     static void addSprite(cv::Mat& emission, float centerX, float centerY,
                           const Sprite& sprite, const cv::Vec3f& color,
                           float energy);
@@ -48,6 +48,7 @@ private:
                        const VisualTuning& tuning) const;
 
     std::vector<Sprite> sprites_;
+    std::vector<Sprite> shellSprites_;
     mutable cv::Mat foregroundBuffer_;
     mutable cv::Mat backgroundBuffer_;
     mutable cv::Mat foregroundBloomBuffer_;

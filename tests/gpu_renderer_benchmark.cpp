@@ -3,6 +3,7 @@
 #include "particles/D3D11Renderer.h"
 #include "particles/ParticleWorld.h"
 #include "particles/SoftwareRenderer.h"
+#include "render_metrics.h"
 #include "particles/VisualSettings.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -53,6 +54,28 @@ Result measure(const char* name, D3D11Renderer& gpu, SoftwareRenderer& cpu,
     const auto cpuStart = Clock::now();
     cpu.render(cpuFrame, world, tuning, mask);
     const double cpuMs = std::chrono::duration<double, std::milli>(Clock::now() - cpuStart).count();
+    // Both reference frames are produced without advancing the world in between:
+    // the pair is a same-step CPU/GPU comparison, unlike a live capture.
+    cv::Point2f center(static_cast<float>(cpuFrame.cols) * 0.5F,
+                       static_cast<float>(cpuFrame.rows) * 0.5F);
+    if (world.ball().phase != BallPhase::Inactive) {
+        center = world.camera().project(world.ball().center, cpuFrame.cols, cpuFrame.rows).screen;
+    }
+    const CenterMetrics cpuCenter = measureCenter(cpuFrame, center, 20);
+    const CenterMetrics gpuCenter = measureCenter(referenceGpu, center, 20);
+    std::cout << name << " centre_cpu white=" << cpuCenter.whiteRatio() * 100.0
+              << "% warm=" << cpuCenter.warmRatio() * 100.0
+              << "% R-B=" << cpuCenter.meanRedMinusBlue << " ; centre_gpu white="
+              << gpuCenter.whiteRatio() * 100.0 << "% warm=" << gpuCenter.warmRatio() * 100.0
+              << "% R-B=" << gpuCenter.meanRedMinusBlue
+              << " ; same_frame_blurred_mae=" << blurredMeanAbsoluteDifference(cpuFrame, referenceGpu)
+              << '\n';
+    if (!output.empty()) {
+        std::string filename = output.filename().string();
+        const std::size_t marker = filename.find("_gpu_");
+        if (marker != std::string::npos) filename.replace(marker, 5, "_cpu_");
+        cv::imwrite((output.parent_path() / filename).string(), cpuFrame);
+    }
     std::vector<double> gpuTimes;
     std::vector<double> readbackTimes;
     for (int i = 0; i < 90; ++i) {

@@ -292,6 +292,28 @@ if(BUILD_TESTING)
     target_link_libraries(aether_d3d11_backend_tests PRIVATE aether_vision)
     add_test(NAME aether_d3d11_backend COMMAND aether_d3d11_backend_tests)
 
+    add_executable(aether_visual_settings_tests
+        tests/visual_settings_tests.cpp
+        src/app/MainWindow.cpp
+        src/app/MainWindow.h
+        src/app/OperationGuide.cpp
+        src/app/OperationGuide.h
+        src/app/ControlPanel.cpp
+        src/app/ControlPanel.h
+        src/app/CalibrationStore.cpp
+        src/app/CalibrationStore.h
+        src/app/VisionWorker.cpp
+        src/app/VisionWorker.h
+    )
+    target_link_libraries(aether_visual_settings_tests PRIVATE
+        aether_vision
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets
+    )
+    aether_copy_runtime(aether_visual_settings_tests)
+    add_test(NAME aether_visual_settings COMMAND aether_visual_settings_tests)
+
     add_executable(aether_operation_guide_tests
         tests/operation_guide_tests.cpp
         src/app/OperationGuide.cpp
@@ -325,6 +347,7 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
             aether_overlay_tests aether_app_runtime_tests
             aether_gesture_timing_experiment aether_gesture_particle_tests
             aether_vision_tracking_tests aether_operation_guide_tests
+            aether_visual_settings_tests
             aether_fling_rate_replay_tests aether_local_grab_tests
             aether_video_enhancement_tests aether_d3d11_backend_tests
             aether_video_enhancement_benchmark aether_gpu_renderer_benchmark)

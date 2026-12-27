@@ -55,7 +55,7 @@ struct SpriteInstance {
     float red = 0.0F;
     float green = 0.0F;
     float blue = 0.0F;
-    float alpha = 1.0F;
+    float innerRatio = 0.0F;
 };
 static_assert(sizeof(SpriteInstance) == 32, "sprite instance layout must match HLSL");
 
@@ -130,7 +130,8 @@ struct SpriteInstanceIn {
     float2 center : TEXCOORD0;
     float radius : TEXCOORD1;
     float energy : TEXCOORD2;
-    float4 color : TEXCOORD3;
+    float3 color : TEXCOORD3;
+    float innerRatio : TEXCOORD4;
 };
 
 struct SpriteVSOut {
@@ -138,27 +139,37 @@ struct SpriteVSOut {
     float2 local : TEXCOORD0;
     nointerpolation float energy : TEXCOORD1;
     float3 color : TEXCOORD2;
+    nointerpolation float innerRatio : TEXCOORD3;
 };
 
 SpriteVSOut VSSprite(QuadIn quad, SpriteInstanceIn inst) {
     SpriteVSOut output;
-    // The quad is twice the requested radius and the kernel below matches the
-    // software sprite table, so one radius means the same footprint on both
-    // backends.
-    float2 pixel = inst.center + quad.corner * inst.radius * 2.0;
+    // radius is the outer support radius in both backends; local spans [-1,1].
+    float2 pixel = inst.center + quad.corner * inst.radius;
     output.position = float4(pixel.x / viewport.x * 2.0 - 1.0,
                              1.0 - pixel.y / viewport.y * 2.0, 0.0, 1.0);
-    output.local = quad.corner * 2.0;
+    output.local = quad.corner;
     output.energy = inst.energy;
-    output.color = inst.color.rgb;
+    output.color = inst.color;
+    output.innerRatio = inst.innerRatio;
     return output;
 }
 
 float4 spriteColor(SpriteVSOut input) {
-    float r2 = dot(input.local, input.local);
-    if (r2 >= 1.0) discard;
+    float radius = length(input.local);
+    if (radius >= 1.0) discard;
+    float radial = radius;
+    float fadeIn = 1.0;
+    if (input.innerRatio > 0.0) {
+        // Exact HLSL counterpart of look::spriteWeight for the hollow shell.
+        if (radius <= input.innerRatio || input.innerRatio >= 1.0) discard;
+        radial = (radius - input.innerRatio) / (1.0 - input.innerRatio);
+        float t = min(1.0, radial / 0.18);
+        fadeIn = t * t * (3.0 - 2.0 * t);
+    }
+    float r2 = radial * radial;
     float edge = (1.0 - r2) * (1.0 - r2);
-    float weight = exp(-4.15 * r2) * edge * input.energy;
+    float weight = exp(-4.15 * r2) * edge * fadeIn * input.energy;
     return float4(input.color * weight, weight);
 }
 
@@ -364,9 +375,9 @@ Texture2D<float4> BackgroundBloom1 : register(t8);
 Texture2D<float4> BackgroundBloom2 : register(t9);
 
 float toneChannel(float value) {
-    if (value <= 0.86) return value;
-    float over = value - 0.86;
-    return 0.86 + 0.14 * (1.0 - exp(-over / 0.14));
+    if (value <= 0.88) return value;
+    float over = value - 0.88;
+    return 0.88 + 0.12 * over / (over + 0.12);
 }
 
 float3 gradeCamera(float3 value) {
@@ -439,7 +450,10 @@ float4 PSFinal(FullscreenOut input) : SV_TARGET {
     float glowGain = bloomStrength * 3.60;
     float3 color = camera + (foreground + background +
                              (foregroundBloom + backgroundBloom * visibility) * glowGain) * 1.75;
-    color = float3(toneChannel(color.r), toneChannel(color.g), toneChannel(color.b));
+    // Maximum-channel tone mapping preserves the core hue instead of bleaching
+    // each channel independently; it matches the software composite exactly.
+    float peak = max(color.r, max(color.g, color.b));
+    color *= peak > 0.88 ? toneChannel(peak) / peak : 1.0;
     color *= 1.0 + 0.12 * impactPulse;
     return float4(saturate(color), 1.0);
 }
@@ -481,7 +495,7 @@ Style styleFor(const Particle& particle, const ParticleWorldStats& worldStats) {
 }
 
 SpriteInstance makeSprite(float x, float y, float radius, float energy,
-                          const cv::Vec3f& bgr) {
+                          const cv::Vec3f& bgr, float innerRatio = 0.0F) {
     SpriteInstance instance;
     instance.centerX = x;
     instance.centerY = y;
@@ -490,6 +504,7 @@ SpriteInstance makeSprite(float x, float y, float radius, float energy,
     instance.red = bgr[2];
     instance.green = bgr[1];
     instance.blue = bgr[0];
+    instance.innerRatio = innerRatio;
     return instance;
 }
 
@@ -721,9 +736,10 @@ struct D3D11Renderer::Impl {
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 1, offsetof(SpriteInstance, centerX), D3D11_INPUT_PER_INSTANCE_DATA, 1},
             {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 1, offsetof(SpriteInstance, radius), D3D11_INPUT_PER_INSTANCE_DATA, 1},
             {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 1, offsetof(SpriteInstance, energy), D3D11_INPUT_PER_INSTANCE_DATA, 1},
-            {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, offsetof(SpriteInstance, red), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+            {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32_FLOAT, 1, offsetof(SpriteInstance, red), D3D11_INPUT_PER_INSTANCE_DATA, 1},
+            {"TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT, 1, offsetof(SpriteInstance, innerRatio), D3D11_INPUT_PER_INSTANCE_DATA, 1},
         };
-        if (FAILED(device->CreateInputLayout(spriteElements, 5, bytecode->GetBufferPointer(),
+        if (FAILED(device->CreateInputLayout(spriteElements, 6, bytecode->GetBufferPointer(),
                                              bytecode->GetBufferSize(), &spriteLayout)) ||
             !shader("PSSprite", "ps_5_0", bytecode) ||
             FAILED(device->CreatePixelShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
@@ -1026,8 +1042,8 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                                     : (particle.state == ParticleState::Ambient
                                            ? look::kAmbientRadiusPx * particleScale
                                            : 13.0F * particleScale);
-        radiusPx = std::clamp(radiusPx * style.radiusScale, 1.0F,
-                              std::max(1.0F, maxRadius));
+        radiusPx = std::clamp(radiusPx * style.radiusScale, look::kMinSpriteRadiusPx,
+                              std::max(look::kMinSpriteRadiusPx, maxRadius));
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(particle.position)[2] < 0.0F;
         const SpriteInstance sprite = makeSprite(current.screen.x, current.screen.y,
@@ -1065,7 +1081,7 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         ribbon.p1y = (previous.screen.y + current.screen.y) * 0.5F + perpendicularY * bend;
         ribbon.p2x = current.screen.x;
         ribbon.p2y = current.screen.y;
-        ribbon.width = std::max(1.10F, radiusPx * 2.0F);
+        ribbon.width = std::max(look::kMinSpriteRadiusPx, radiusPx);
         ribbon.energy = style.intensity * trailGain * 0.36F;
         ribbon.red = style.bgr[2];
         ribbon.green = style.bgr[1];
@@ -1117,7 +1133,8 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
                 const look::GlowLayer& glow = look::kImpactGlow[i];
                 flash.push_back(makeSprite(center.screen.x, center.screen.y,
-                                           std::max(1.6F, flashRadius * glow.radiusScale),
+                                           std::max(look::kMinSpriteRadiusPx,
+                                                    flashRadius * glow.radiusScale),
                                            glow.energy * flashGain, glow.color.vec()));
             }
         }
@@ -1139,8 +1156,9 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                 const look::GlowLayer& glow = look::kGatherGlow[i];
                 glowTarget.push_back(makeSprite(
                     center.screen.x, center.screen.y,
-                    std::max(1.6F, corePx * glow.radiusScale),
-                    glow.energy * glowGain * (0.55F + 0.45F * charge), glow.color.vec()));
+                    std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale),
+                    glow.energy * glowGain * (0.55F + 0.45F * charge), glow.color.vec(),
+                    glow.innerRatio));
             }
         }
     }

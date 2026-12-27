@@ -1,7 +1,9 @@
 #include "gesture/GestureTypes.h"
 #include "particles/Camera3D.h"
 #include "particles/ParticleWorld.h"
+#include "particles/NebulaLook.h"
 #include "particles/SoftwareRenderer.h"
+#include "render_metrics.h"
 
 #include <opencv2/core.hpp>
 
@@ -169,13 +171,44 @@ void testSoftTrailsRespondToStrength() {
 
 }  // namespace
 
+void testGatherCoreRetainsWarmHue() {
+    ParticleWorld world(2400, 0xA37E2026ULL);
+    world.setPalmTargetWorld({0.0F, 0.08F, 0.0F}, true);
+    gesture::GestureSnapshot snapshot;
+    gesture::GestureEvent gather;
+    gather.type = gesture::GestureEventType::RightGatherStarted;
+    world.handleGestureEvents({gather}, snapshot);
+    for (int i = 0; i < 120; ++i) world.stepFixed();
+
+    cv::Mat frame(720, 1280, CV_8UC3, cv::Scalar(16, 22, 32));
+    SoftwareRenderer renderer;
+    renderer.render(frame, world, VisualTuning{}, cv::Mat{});
+    const ProjectedPoint center = world.camera().project(world.ball().center,
+                                                         frame.cols, frame.rows);
+    const CenterMetrics metrics = measureCenter(frame, center.screen, 20);
+    std::cout << "gather centre: white=" << metrics.whiteRatio() * 100.0
+              << "% warm=" << metrics.warmRatio() * 100.0
+              << "% R-B=" << metrics.meanRedMinusBlue << '\n';
+    require(metrics.pixels > 1000, "gather centre metric did not cover the expected area");
+    require(metrics.whiteRatio() < 0.20, "gather centre is still dominated by white pixels");
+    require(metrics.warmRatio() > 0.25 && metrics.meanRedMinusBlue > 3.0,
+            "gather centre lost its readable warm hue");
+    require(look::spriteWeight(0.0F, look::kGatherShellInnerRatio) == 0.0F &&
+                look::spriteWeight(look::kGatherShellInnerRatio,
+                                   look::kGatherShellInnerRatio) == 0.0F,
+            "hollow cold shell still covers the core centre");
+    require(look::spriteWeight(0.72F, look::kGatherShellInnerRatio) > 0.0F,
+            "hollow cold shell has no visible annulus");
+}
+
 int main() {
     try {
         testDepthOcclusionAndSoftMatte();
         testSoftwareBloomAddsLightWithoutChangingSource();
         testSoftTrailsRespondToStrength();
+        testGatherCoreRetainsWarmHue();
         std::cout << "Renderer feature tests passed: depth occlusion, soft matte, software "
-                     "bloom and softened burst trails.\n";
+                     "bloom, softened burst trails and warm non-white gather core.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Renderer feature test failed: " << exception.what() << '\n';

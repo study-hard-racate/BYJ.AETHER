@@ -23,36 +23,38 @@ float vectorLength(const cv::Vec3f& value) {
 }  // namespace
 
 SoftwareRenderer::SoftwareRenderer() {
-    // Large sprites back the gather halo, the burst flash and near bokeh; small
-    // ones still cover ordinary particles and trail samples.
+    // The table diameter is 2r+1: radiusPx is the outer support radius on both
+    // backends. Hollow sprites share the gather shell's exact radial mask.
     for (int diameter : {3, 5, 7, 9, 13, 17, 25, 33, 41, 49, 65, 97, 129, 193, 257}) {
-        Sprite sprite;
-        sprite.diameter = diameter;
-        sprite.weights.resize(static_cast<std::size_t>(diameter * diameter));
-        const float radius = static_cast<float>(diameter - 1) * 0.5F;
-        for (int y = 0; y < diameter; ++y) {
-            for (int x = 0; x < diameter; ++x) {
-                const float dx = (static_cast<float>(x) - radius) / std::max(1.0F, radius);
-                const float dy = (static_cast<float>(y) - radius) / std::max(1.0F, radius);
-                const float r2 = dx * dx + dy * dy;
-                const float weight = r2 < 1.0F
-                                         ? std::exp(-4.15F * r2) * (1.0F - r2) * (1.0F - r2)
-                                         : 0.0F;
-                sprite.weights[static_cast<std::size_t>(y * diameter + x)] = weight;
+        for (bool hollow : {false, true}) {
+            Sprite sprite;
+            sprite.diameter = diameter;
+            sprite.weights.resize(static_cast<std::size_t>(diameter * diameter));
+            const float radius = static_cast<float>(diameter - 1) * 0.5F;
+            for (int y = 0; y < diameter; ++y) {
+                for (int x = 0; x < diameter; ++x) {
+                    const float dx = (static_cast<float>(x) - radius) / std::max(1.0F, radius);
+                    const float dy = (static_cast<float>(y) - radius) / std::max(1.0F, radius);
+                    const float normalizedRadius = std::sqrt(dx * dx + dy * dy);
+                    sprite.weights[static_cast<std::size_t>(y * diameter + x)] =
+                        look::spriteWeight(normalizedRadius,
+                                           hollow ? look::kGatherShellInnerRatio : 0.0F);
+                }
             }
+            (hollow ? shellSprites_ : sprites_).push_back(std::move(sprite));
         }
-        sprites_.push_back(std::move(sprite));
     }
 }
 
-const SoftwareRenderer::Sprite& SoftwareRenderer::selectSprite(float radiusPx) const {
-    const int desired = std::max(3, static_cast<int>(std::ceil(radiusPx * 4.0F)));
-    for (const Sprite& sprite : sprites_) {
+const SoftwareRenderer::Sprite& SoftwareRenderer::selectSprite(float radiusPx, bool hollow) const {
+    const int desired = std::max(3, static_cast<int>(std::ceil(radiusPx * 2.0F + 1.0F)));
+    const std::vector<Sprite>& table = hollow ? shellSprites_ : sprites_;
+    for (const Sprite& sprite : table) {
         if (sprite.diameter >= desired) {
             return sprite;
         }
     }
-    return sprites_.back();
+    return table.back();
 }
 
 void SoftwareRenderer::addSprite(cv::Mat& emission, float centerX, float centerY,
@@ -217,7 +219,9 @@ void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
     for (std::size_t i = 0; i < look::kGatherGlowCount; ++i) {
         const look::GlowLayer& glow = look::kGatherGlow[i];
         const float energy = glow.energy * glowGain * (0.55F + 0.45F * charge);
-        const Sprite& sprite = selectSprite(std::max(1.6F, corePx * glow.radiusScale));
+        const Sprite& sprite = selectSprite(
+            std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale),
+            glow.innerRatio > 0.0F);
         addSprite(layer, center.screen.x, center.screen.y, sprite, glow.color.vec(), energy);
         addSprite(bloomLayer, center.screen.x, center.screen.y, sprite, glow.color.vec(),
                   energy * 0.9F);
@@ -308,7 +312,8 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
             for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
                 const look::GlowLayer& glow = look::kImpactGlow[i];
-                const Sprite& sprite = selectSprite(std::max(1.6F, flashRadius * glow.radiusScale));
+                const Sprite& sprite = selectSprite(
+                    std::max(look::kMinSpriteRadiusPx, flashRadius * glow.radiusScale));
                 addSprite(target, center.screen.x, center.screen.y, sprite, glow.color.vec(),
                           glow.energy * flashGain);
                 addSprite(bloomTarget, center.screen.x, center.screen.y, sprite,
@@ -363,7 +368,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                                         ? look::kAmbientBokehRadiusPx * particleScale
                                         : look::kAmbientRadiusPx * particleScale;
             float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
-            radiusPx = std::clamp(radiusPx, 0.62F, maxRadius);
+            radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
+                                  std::max(look::kMinSpriteRadiusPx, maxRadius));
             addAmbientSprite(bgrImage, current.screen.x, current.screen.y,
                              selectSprite(radiusPx), style.color.vec(),
                              style.energy * ambientGain,
@@ -442,7 +448,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             const float shimmer = 0.88F + 0.12F * std::sin(u * 12.0F + curvePhase * 0.73F);
             const float sampleX = previous.screen.x + dx * u + perpendicularX * bend;
             const float sampleY = previous.screen.y + dy * u + perpendicularY * bend;
-            const Sprite& tailSprite = selectSprite(std::max(0.55F, radiusPx * taper));
+            const Sprite& tailSprite = selectSprite(
+                std::max(look::kMinSpriteRadiusPx, radiusPx * taper));
             addSprite(layer, sampleX, sampleY, tailSprite, color,
                       intensity * trailGain * fade * shimmer * 0.36F);
         }
@@ -477,7 +484,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             vortex = 0.55F + 0.45F * worldStats.charge;
         }
 
-        radiusPx = std::clamp(radiusPx, 0.52F, 13.0F * particleScale);
+        radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
+                              std::max(look::kMinSpriteRadiusPx, 13.0F * particleScale));
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(particle.position)[2] < 0.0F;
         cv::Mat& layer = behind ? background : foreground;
@@ -552,19 +560,23 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             const float bg2 = (bgEmission[offset + 2] +
                                (bgBloom != nullptr ? bgBloom[offset + 2] : 0.0F)) *
                               backgroundVisibility;
-            const auto outputByte = [&](float cameraByte, float emission) {
-                const float value = toneMap(static_cast<float>(cameraByte) * inverse255 +
-                                            emission * look::kCompositeGain) *
-                                    pulseGain;
-                return static_cast<unsigned char>(
-                    std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
-            };
-            cameraAndOutputRow[offset] =
-                outputByte(cameraAndOutputRow[offset], fg0 + bg0);
-            cameraAndOutputRow[offset + 1] =
-                outputByte(cameraAndOutputRow[offset + 1], fg1 + bg1);
-            cameraAndOutputRow[offset + 2] =
-                outputByte(cameraAndOutputRow[offset + 2], fg2 + bg2);
+            const float value0 = static_cast<float>(cameraAndOutputRow[offset]) * inverse255 +
+                                 (fg0 + bg0) * look::kCompositeGain;
+            const float value1 = static_cast<float>(cameraAndOutputRow[offset + 1]) * inverse255 +
+                                 (fg1 + bg1) * look::kCompositeGain;
+            const float value2 = static_cast<float>(cameraAndOutputRow[offset + 2]) * inverse255 +
+                                 (fg2 + bg2) * look::kCompositeGain;
+            // Tone-map the maximum channel and scale RGB uniformly. Independent
+            // per-channel shoulders bleach a saturated warm core to white.
+            const float peak = std::max({value0, value1, value2});
+            const float hueScale = peak > 0.88F ? toneMap(peak) / peak : 1.0F;
+            const float gain = hueScale * pulseGain;
+            cameraAndOutputRow[offset] = static_cast<unsigned char>(
+                std::clamp(value0 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
+            cameraAndOutputRow[offset + 1] = static_cast<unsigned char>(
+                std::clamp(value1 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
+            cameraAndOutputRow[offset + 2] = static_cast<unsigned char>(
+                std::clamp(value2 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
         }
     }
 }

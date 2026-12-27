@@ -22,6 +22,9 @@ class MainWindow final : public QMainWindow {
 public:
     MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* parent = nullptr);
 
+    static particles::VisualTuning loadVisualTuning();
+    static void saveVisualTuning(const particles::VisualTuning& tuning);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -33,7 +36,6 @@ private slots:
     void onWorkerFinished(const QString& summary);
 
 private:
-    void saveVisualTuning(const particles::VisualTuning& tuning) const;
     void showOperationGuide();
     void applyPresentationState();
     void saveFullscreenPreference(bool fullscreen) const;

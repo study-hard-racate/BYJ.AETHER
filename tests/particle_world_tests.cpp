@@ -175,6 +175,31 @@ void testFreezeContinuity() {
     }
 }
 
+void testImpactPulseEnvelope() {
+    ParticleWorld world(1000, 0xA37E2026ULL);
+    world.setPalmTargetWorld({0.0F, 0.08F, 0.0F}, true);
+    gesture::GestureSnapshot snapshot;
+    gesture::GestureEvent gather;
+    gather.type = gesture::GestureEventType::RightGatherStarted;
+    world.handleGestureEvents({gather}, snapshot);
+    for (int i = 0; i < 120; ++i) world.stepFixed();
+    require(world.stats().impactPulse == 0.0F, "gathering must not emit an impact pulse");
+    gesture::GestureEvent release;
+    release.type = gesture::GestureEventType::RightReleaseExplode;
+    world.handleGestureEvents({release}, snapshot);
+    world.stepFixed();
+    const float initial = world.stats().impactPulse;
+    require(initial > 0.90F && initial <= 1.0F, "release pulse did not start near full strength");
+    for (int i = 0; i < 12; ++i) world.stepFixed();
+    const float decayed = world.stats().impactPulse;
+    require(decayed > 0.0F && decayed < initial * 0.65F, "impact pulse did not decay promptly");
+    for (int i = 0; i < 40; ++i) world.stepFixed();
+    require(world.stats().impactPulse == 0.0F, "impact pulse outlived the shockwave");
+    require(std::none_of(world.shockwaves().begin(), world.shockwaves().end(),
+                         [](const Shockwave& shockwave) { return shockwave.active; }),
+            "expired shockwave was not recycled");
+}
+
 void testCameraRoundTrip() {
     Camera3D camera;
     camera.yawRad = 0.21F;
@@ -196,9 +221,10 @@ int main() {
         testGatherAndExplosion();
         testLaunchFlightAndBurst();
         testFreezeContinuity();
+        testImpactPulseEnvelope();
         testCameraRoundTrip();
         std::cout << "Particle world tests passed: deterministic pool, palm gather, explosion, "
-                     "directed launch, burst, freeze continuity and camera projection.\n";
+                     "directed launch, burst, freeze continuity, impact pulse and camera projection.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Particle world test failed: " << exception.what() << '\n';
