@@ -233,6 +233,10 @@ void VisionWorker::setVisualTuning(const particles::VisualTuning& tuning) {
                        std::memory_order_relaxed);
     tuningTrail_.store(std::clamp(tuning.trailStrength, 0.0F, 1.80F),
                        std::memory_order_relaxed);
+    tuningCoreGlow_.store(std::clamp(tuning.coreGlow, 0.0F, 2.00F),
+                          std::memory_order_relaxed);
+    tuningImpact_.store(std::clamp(tuning.impactStrength, 0.0F, 1.80F),
+                        std::memory_order_relaxed);
     tuningOcclusion_.store(tuning.occlusionEnabled, std::memory_order_relaxed);
     tuningVideoEnhancement_.store(tuning.videoEnhancementEnabled,
                                   std::memory_order_relaxed);
@@ -255,6 +259,8 @@ particles::VisualTuning VisionWorker::visualTuning() const {
     tuning.flingSensitivity = tuningFling_.load(std::memory_order_relaxed);
     tuning.bloomStrength = tuningBloom_.load(std::memory_order_relaxed);
     tuning.trailStrength = tuningTrail_.load(std::memory_order_relaxed);
+    tuning.coreGlow = tuningCoreGlow_.load(std::memory_order_relaxed);
+    tuning.impactStrength = tuningImpact_.load(std::memory_order_relaxed);
     tuning.occlusionEnabled = tuningOcclusion_.load(std::memory_order_relaxed);
     tuning.videoEnhancementEnabled = tuningVideoEnhancement_.load(std::memory_order_relaxed);
     tuning.videoEnhancementStrength =

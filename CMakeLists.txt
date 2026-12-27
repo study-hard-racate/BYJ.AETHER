@@ -88,6 +88,7 @@ add_library(aether_vision STATIC
     src/particles/D3D11Renderer.h
     src/particles/LocalGrabField.cpp
     src/particles/LocalGrabField.h
+    src/particles/NebulaLook.h
     src/particles/ParticleTypes.h
     src/particles/ParticleWorld.cpp
     src/particles/ParticleWorld.h

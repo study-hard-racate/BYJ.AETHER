@@ -27,9 +27,11 @@ enum class GatherRelease : std::uint8_t {
 };
 
 enum class ParticleVisualRole : std::uint8_t {
-    InkSmoke,
-    StarDust,
-    WarmMote,
+    // Ambient stage is split into three camera depths so the idle scene reads
+    // as a nebula volume instead of a flat sprinkle of dots.
+    AmbientDust,   // far, small, cool and numerous
+    AmbientMist,   // mid, wide and very dim haze
+    AmbientBokeh,  // near, large warm light spots
     EnergyCore,
     EnergyShell,
     EnergyRibbon,
@@ -46,7 +48,7 @@ struct Particle {
     cv::Vec3f launchOffset{};
 
     ParticleState state = ParticleState::Ambient;
-    ParticleVisualRole visualRole = ParticleVisualRole::InkSmoke;
+    ParticleVisualRole visualRole = ParticleVisualRole::AmbientDust;
     int groupId = 0;
     std::uint32_t generation = 0;
     float ageSec = 0.0F;
@@ -77,6 +79,8 @@ struct Shockwave {
     float ageSec = 0.0F;
     float lifetimeSec = 0.5F;
     float maxRadius = 0.9F;
+    // Normalised release power; feeds the transient bloom/exposure pulse.
+    float strength = 1.0F;
 };
 
 struct BallGroup {
@@ -95,6 +99,9 @@ struct ParticleWorldStats {
     int launchedCount = 0;
     int explodingCount = 0;
     float charge = 0.0F;
+    // Decaying 0..1 impact envelope shared by both renderers so the burst
+    // brightens bloom and exposure for a few frames after a release.
+    float impactPulse = 0.0F;
     bool frozen = false;
     double sceneTimeSec = 0.0;
 };

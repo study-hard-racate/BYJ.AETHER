@@ -1,5 +1,7 @@
 #include "particles/SoftwareRenderer.h"
 
+#include "particles/NebulaLook.h"
+
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -13,7 +15,6 @@ namespace {
 constexpr float kTwoPi = 6.28318530717958647692F;
 constexpr float kPi = 3.14159265358979323846F;
 constexpr float kMaxEmission = 8.0F;
-constexpr float kCompositeGain = 1.08F;
 
 float vectorLength(const cv::Vec3f& value) {
     return std::sqrt(value.dot(value));
@@ -22,7 +23,9 @@ float vectorLength(const cv::Vec3f& value) {
 }  // namespace
 
 SoftwareRenderer::SoftwareRenderer() {
-    for (int diameter : {3, 5, 7, 9, 13, 17, 25, 33, 41, 49}) {
+    // Large sprites back the gather halo, the burst flash and near bokeh; small
+    // ones still cover ordinary particles and trail samples.
+    for (int diameter : {3, 5, 7, 9, 13, 17, 25, 33, 41, 49, 65, 97, 129, 193, 257}) {
         Sprite sprite;
         sprite.diameter = diameter;
         sprite.weights.resize(static_cast<std::size_t>(diameter * diameter));
@@ -184,65 +187,133 @@ void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat
 
     cv::addWeighted(bloomTight_, 0.36F, bloomWideQuarter_, 0.40F, 0.0, bloomCombined_);
     cv::addWeighted(bloomCombined_, 1.0F, bloomHazeQuarter_, 0.30F, 0.0, bloomCombined_);
-    bloomCombined_.convertTo(bloomHalfGlow_, CV_32FC3, strength * 3.40F);
+    bloomCombined_.convertTo(bloomHalfGlow_, CV_32FC3, strength * look::kBloomGain);
     cv::resize(bloomHalfGlow_, glow, emission.size(), 0.0, 0.0, cv::INTER_LINEAR);
 }
 
-int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
-                                     const ParticleWorld& world, bool occlusionActive) const {
+void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
+                                      const ParticleWorld& world, bool occlusionActive,
+                                      const VisualTuning& tuning) const {
+    const BallGroup& ball = world.ball();
+    if (ball.phase == BallPhase::Inactive || foreground.empty()) {
+        return;
+    }
     const Camera3D& camera = world.camera();
+    const ProjectedPoint center = camera.project(ball.center, foreground.cols, foreground.rows);
+    if (!center.visible || center.depth <= 0.05F) {
+        return;
+    }
+    const ParticleWorldStats worldStats = world.stats();
+    const float charge = ball.phase == BallPhase::Gathering ? worldStats.charge : 1.0F;
+    const float focal = camera.focalLength(foreground.rows);
+    const float coreWorld = 0.098F * std::clamp(tuning.orbSizeScale, 0.50F, 1.80F) *
+                            (0.82F + 0.34F * charge);
+    const float corePx = coreWorld * focal / center.depth;
+    const float glowGain = std::clamp(tuning.coreGlow, 0.0F, 2.0F) *
+                           (1.0F + 0.18F * worldStats.impactPulse);
+    const bool behind = occlusionActive && camera.worldToCameraRotated(ball.center)[2] < 0.0F;
+    cv::Mat& layer = behind ? background : foreground;
+    cv::Mat& bloomLayer = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
+    for (std::size_t i = 0; i < look::kGatherGlowCount; ++i) {
+        const look::GlowLayer& glow = look::kGatherGlow[i];
+        const float energy = glow.energy * glowGain * (0.55F + 0.45F * charge);
+        const Sprite& sprite = selectSprite(std::max(1.6F, corePx * glow.radiusScale));
+        addSprite(layer, center.screen.x, center.screen.y, sprite, glow.color.vec(), energy);
+        addSprite(bloomLayer, center.screen.x, center.screen.y, sprite, glow.color.vec(),
+                  energy * 0.9F);
+    }
+}
+
+int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
+                                     const ParticleWorld& world, bool occlusionActive,
+                                     const VisualTuning& tuning) const {
+    const Camera3D& camera = world.camera();
+    const float focal = camera.focalLength(foreground.rows);
+    const float impactGain = std::clamp(tuning.impactStrength, 0.0F, 1.80F);
     int bloomSources = 0;
     for (const Shockwave& shockwave : world.shockwaves()) {
         if (!shockwave.active || shockwave.lifetimeSec <= 0.0F || foreground.empty()) {
             continue;
         }
         const float progress = std::clamp(shockwave.ageSec / shockwave.lifetimeSec, 0.0F, 1.0F);
-        const float fade = std::pow(1.0F - progress, 1.35F);
+        const float fade = std::pow(1.0F - progress, 1.55F);
         const float radius = shockwave.maxRadius * std::pow(progress, 0.58F);
-        std::vector<cv::Point> points;
-        points.reserve(49);
-        for (int i = 0; i <= 48; ++i) {
-            const float angle = kTwoPi * static_cast<float>(i) / 48.0F;
-            const cv::Vec3f worldPoint{
-                shockwave.center[0] + std::cos(angle) * radius,
-                shockwave.center[1] + std::sin(angle) * radius,
-                shockwave.center[2],
-            };
-            const ProjectedPoint projected = camera.project(worldPoint, foreground.cols,
-                                                             foreground.rows);
-            if (!projected.visible) {
-                points.clear();
-                break;
-            }
-            points.emplace_back(static_cast<int>(std::lround(projected.screen.x)),
-                                static_cast<int>(std::lround(projected.screen.y)));
-        }
-        if (points.size() < 2) {
-            continue;
-        }
-        if (ringMask_.size() != foreground.size() || ringMask_.type() != CV_8UC1) {
-            ringMask_.create(foreground.size(), CV_8UC1);
-        }
-        ringMask_.setTo(cv::Scalar::all(0));
-        const int thickness = progress < 0.28F ? 2 : 1;
-        cv::polylines(ringMask_, points, false,
-                      cv::Scalar(std::clamp(255.0F * fade, 0.0F, 255.0F)),
-                      thickness, cv::LINE_AA);
-        std::vector<cv::Point> activePixels;
-        cv::findNonZero(ringMask_, activePixels);
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
         cv::Mat& target = behind ? background : foreground;
+        cv::Mat& bloomTarget = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
+        const ProjectedPoint center = camera.project(shockwave.center, foreground.cols,
+                                                     foreground.rows);
+        if (!center.visible || center.depth <= 0.05F) {
+            continue;
+        }
         bloomSources |= behind ? 2 : 1;
-        const cv::Vec3f color{0.72F, 0.62F, 0.52F};
+        // Soft band: three concentric anti-aliased strokes accumulated by max,
+        // so the rim fades outward instead of ending on a hard one-pixel edge.
+        if (ringMask_.size() != foreground.size() || ringMask_.type() != CV_8UC1) {
+            ringMask_.create(foreground.size(), CV_8UC1);
+            ringStrokeMask_.create(foreground.size(), CV_8UC1);
+        }
+        ringMask_.setTo(cv::Scalar::all(0));
+        const float strokeWidth[3]{1.0F, 3.6F, 8.0F};
+        const float strokeAlpha[3]{1.0F, 0.42F, 0.17F};
+        for (int stroke = 0; stroke < 3; ++stroke) {
+            std::vector<cv::Point> points;
+            points.reserve(49);
+            const float strokeRadius = radius * (1.0F + 0.012F * (strokeWidth[stroke] - 1.0F));
+            for (int i = 0; i <= 48; ++i) {
+                const float angle = kTwoPi * static_cast<float>(i) / 48.0F;
+                const cv::Vec3f worldPoint{
+                    shockwave.center[0] + std::cos(angle) * strokeRadius,
+                    shockwave.center[1] + std::sin(angle) * strokeRadius,
+                    shockwave.center[2],
+                };
+                const ProjectedPoint projected = camera.project(worldPoint, foreground.cols,
+                                                                 foreground.rows);
+                if (!projected.visible) {
+                    points.clear();
+                    break;
+                }
+                points.emplace_back(static_cast<int>(std::lround(projected.screen.x)),
+                                    static_cast<int>(std::lround(projected.screen.y)));
+            }
+            if (points.size() < 2) {
+                continue;
+            }
+            ringStrokeMask_.setTo(cv::Scalar::all(0));
+            cv::polylines(ringStrokeMask_, points, false,
+                          cv::Scalar(std::clamp(255.0F * strokeAlpha[stroke], 0.0F, 255.0F)),
+                          std::max(1, static_cast<int>(std::lround(strokeWidth[stroke]))),
+                          cv::LINE_AA);
+            cv::max(ringMask_, ringStrokeMask_, ringMask_);
+        }
+        std::vector<cv::Point> activePixels;
+        cv::findNonZero(ringMask_, activePixels);
+        const cv::Vec3f coreColor = look::kShockwaveCoreColor.vec();
+        const cv::Vec3f haloColor = look::kShockwaveHaloColor.vec();
         for (const cv::Point& point : activePixels) {
-            const float alpha = static_cast<float>(ringMask_.at<unsigned char>(point)) /
-                                255.0F;
+            const float alpha = static_cast<float>(ringMask_.at<unsigned char>(point)) / 255.0F;
+            const float soft = std::pow(alpha, 0.75F);
+            const cv::Vec3f color = coreColor * soft + haloColor * (1.0F - soft);
             float* pixel = target.ptr<float>(point.y) + point.x * 3;
-            const float energy = alpha * fade * 0.36F;
+            const float energy = soft * fade * look::kShockwaveCoreEnergy * impactGain;
             pixel[0] = std::min(kMaxEmission, pixel[0] + color[0] * energy);
             pixel[1] = std::min(kMaxEmission, pixel[1] + color[1] * energy);
             pixel[2] = std::min(kMaxEmission, pixel[2] + color[2] * energy);
+        }
+        // Burst flash: the release point itself lights up for a few frames.
+        const float flashGain = std::clamp(world.stats().impactPulse, 0.0F, 1.0F) *
+                                (0.6F + 0.4F * shockwave.strength) * impactGain;
+        if (flashGain > 0.005F) {
+            const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
+            for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
+                const look::GlowLayer& glow = look::kImpactGlow[i];
+                const Sprite& sprite = selectSprite(std::max(1.6F, flashRadius * glow.radiusScale));
+                addSprite(target, center.screen.x, center.screen.y, sprite, glow.color.vec(),
+                          glow.energy * flashGain);
+                addSprite(bloomTarget, center.screen.x, center.screen.y, sprite,
+                          glow.color.vec(), glow.energy * flashGain);
+            }
         }
     }
     return bloomSources;
@@ -274,6 +345,7 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     // while preserving per-pixel body occlusion for background stars.
     if (!shockwaveActive && worldStats.ambientCount == world.activeParticleCount()) {
         const float particleScale = std::clamp(tuning.particleSizeScale, 0.45F, 1.80F);
+        const float ambientGain = look::kCompositeGain * 255.0F;
         for (int i = 0; i < world.activeParticleCount(); ++i) {
             const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
             const ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
@@ -281,26 +353,20 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             if (!current.visible) {
                 continue;
             }
+            const look::RoleStyle style =
+                look::roleStyle(particle.visualRole, particle.brightness, 0.0F);
             const bool behind = occlusionActive &&
                                 camera.worldToCameraRotated(particle.position)[2] < 0.0F;
+            // Near bokeh is allowed to grow into a wide light spot; far dust and
+            // mist stay small so the three depths read as separate planes.
+            const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
+                                        ? look::kAmbientBokehRadiusPx * particleScale
+                                        : look::kAmbientRadiusPx * particleScale;
             float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
-            radiusPx = std::clamp(radiusPx, 0.52F, 12.0F * particleScale);
-            cv::Vec3f color{0.55F, 0.40F, 0.32F};
-            float strengthGain = 0.44F;
-            float radiusScale = 1.08F;
-            if (particle.visualRole == ParticleVisualRole::StarDust) {
-                color = {0.92F, 0.70F, 0.42F};
-                strengthGain = 0.52F;
-                radiusScale = 0.95F;
-            } else if (particle.visualRole == ParticleVisualRole::WarmMote) {
-                color = {0.28F, 0.52F, 0.95F};
-                strengthGain = 0.60F;
-                radiusScale = 0.88F;
-            }
-            radiusPx = std::max(0.48F, radiusPx * radiusScale);
-            const float strength = particle.brightness * strengthGain * kCompositeGain * 255.0F;
+            radiusPx = std::clamp(radiusPx, 0.62F, maxRadius);
             addAmbientSprite(bgrImage, current.screen.x, current.screen.y,
-                             selectSprite(radiusPx), color, strength,
+                             selectSprite(radiusPx), style.color.vec(),
+                             style.energy * ambientGain,
                              behind ? &personAlpha : nullptr);
         }
         return;
@@ -334,7 +400,7 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     const auto drawTrail = [&](const Particle& particle, const ProjectedPoint& current,
                                float radiusPx, float intensity, float durationSec,
                                int maximumSamples, const cv::Vec3f& color, bool behind,
-                               float curveGain) {
+                               float curveGain, float vortex) {
         cv::Mat& layer = behind ? background : foreground;
         if (trailGain <= 0.005F || durationSec <= 0.0F) {
             return;
@@ -359,8 +425,12 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         }
         const float perpendicularX = -dy / screenLength;
         const float perpendicularY = dx / screenLength;
-        const float curveLength = std::min(18.0F, screenLength * (0.07F + 0.10F * curveGain));
-        const float curvePhase = particle.ribbonPhase + particle.ageSec * 1.35F;
+        // Orbit tails curl harder than straight burst tails: the same arch used
+        // by the GPU ribbon is widened and spun while gathering.
+        const float curveLength = std::min(22.0F, screenLength * (0.07F + 0.10F * curveGain)) *
+                                  (1.0F + 0.70F * vortex);
+        const float curvePhase = particle.ribbonPhase +
+                                 particle.ageSec * (1.35F + 2.10F * vortex);
         const int samples = std::clamp(static_cast<int>(std::ceil(screenLength / 1.38F)),
                                        3, maximumSamples);
         for (int sample = 0; sample < samples; ++sample) {
@@ -386,106 +456,53 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             continue;
         }
 
-        // Colours are BGR emission weights. Cool ink and smoke carry the
-        // volume; warm gold/vermilion is reserved for small energy cores and
-        // embers so dense overlap cannot converge on a solid white disc.
-        cv::Vec3f color{0.55F, 0.40F, 0.32F};
-        float intensity = particle.brightness * 0.25F;
-        float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
-        float trailSeconds = 0.0F;
-        int trailSamples = 0;
-        float curveGain = 0.25F;
-        switch (particle.visualRole) {
-            case ParticleVisualRole::InkSmoke:
-                color = {0.55F, 0.40F, 0.32F};
-                intensity = particle.brightness * 0.25F;
-                break;
-            case ParticleVisualRole::StarDust:
-                color = {0.92F, 0.70F, 0.42F};
-                intensity = particle.brightness * 0.37F;
-                break;
-            case ParticleVisualRole::WarmMote:
-                color = {0.28F, 0.52F, 0.95F};
-                intensity = particle.brightness * 0.42F;
-                break;
-            case ParticleVisualRole::EnergyCore:
-                color = {0.14F, 0.42F, 1.00F};
-                intensity = particle.brightness * (0.44F + 0.12F * worldStats.charge);
-                radiusPx *= 0.84F + 0.12F * worldStats.charge;
-                trailSeconds = 0.040F;
-                trailSamples = 8;
-                curveGain = 0.20F;
-                break;
-            case ParticleVisualRole::EnergyShell:
-                color = {0.90F, 0.64F, 0.44F};
-                intensity = particle.brightness * 0.44F;
-                trailSeconds = 0.046F;
-                trailSamples = 9;
-                curveGain = 0.45F;
-                break;
-            case ParticleVisualRole::EnergyRibbon:
-                color = {0.95F, 0.52F, 0.46F};
-                intensity = particle.brightness * 0.55F;
-                radiusPx *= 0.86F;
-                trailSeconds = 0.092F;
-                trailSamples = 14;
-                curveGain = 1.0F;
-                break;
-            case ParticleVisualRole::EnergyAura:
-                color = {0.68F, 0.48F, 0.40F};
-                intensity = particle.brightness * 0.24F;
-                radiusPx *= 1.22F;
-                trailSeconds = 0.052F;
-                trailSamples = 8;
-                curveGain = 0.72F;
-                break;
-            case ParticleVisualRole::InkPlume:
-                color = {0.72F, 0.55F, 0.42F};
-                intensity = particle.brightness * 0.32F;
-                radiusPx *= 1.16F;
-                trailSeconds = 0.070F;
-                trailSamples = 9;
-                curveGain = 0.85F;
-                break;
-            case ParticleVisualRole::Ember:
-                color = {0.16F, 0.40F, 1.00F};
-                intensity = particle.brightness * 0.58F;
-                radiusPx *= 0.82F;
-                trailSeconds = 0.108F;
-                trailSamples = 14;
-                curveGain = 0.38F;
-                break;
-        }
+        // Colours are BGR emission weights shared with the D3D11 backend. Cool
+        // shells and warm cores keep separated radii on purpose: overlapping the
+        // two hues at one radius is what used to turn the orb grey.
+        const look::RoleStyle style =
+            look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
+        const cv::Vec3f color = style.color.vec();
+        float intensity = style.energy;
+        float radiusPx = particle.sizeWorld * focal / current.depth * particleScale *
+                         style.radiusScale;
+        float trailSeconds = style.trailSeconds;
+        const float curveGain = style.trailCurve;
+        float vortex = 0.0F;
         if (particle.state == ParticleState::Launched) {
-            intensity *= 0.94F;
+            intensity *= 0.96F;
             radiusPx *= 1.04F;
         } else if (particle.state == ParticleState::Gathered) {
-            trailSeconds *= 0.58F;
+            // While gathered the tail wraps around the core instead of pointing
+            // straight at it; length stays bounded to protect the CPU budget.
+            vortex = 0.55F + 0.45F * worldStats.charge;
         }
 
-        radiusPx = std::clamp(radiusPx, 0.52F, 12.0F * particleScale);
+        radiusPx = std::clamp(radiusPx, 0.52F, 13.0F * particleScale);
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(particle.position)[2] < 0.0F;
         cv::Mat& layer = behind ? background : foreground;
-        if (particle.state != ParticleState::Ambient) {
+        if (style.emissive) {
             (behind ? backgroundBloomSource : foregroundBloomSource) = true;
         }
-        const int budgetedTrailSamples = trailSamples > 0
+        const int trailSampleBudget = particle.state == ParticleState::Gathered ? 8 : 10;
+        const int budgetedTrailSamples = trailSeconds > 0.0F
                                               ? std::max(4, static_cast<int>(std::lround(
-                                                                static_cast<float>(trailSamples) *
-                                                                trailBudgetScale)))
+                                                               static_cast<float>(trailSampleBudget) *
+                                                               trailBudgetScale)))
                                               : 0;
         drawTrail(particle, current, radiusPx, intensity, trailSeconds, budgetedTrailSamples,
-                  color, behind, curveGain);
+                  color, behind, curveGain, vortex);
         addSprite(layer, current.screen.x, current.screen.y, selectSprite(radiusPx),
                   color, intensity);
-        if (particle.state != ParticleState::Ambient) {
+        if (style.emissive) {
             cv::Mat& bloomLayer = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
             addSprite(bloomLayer, current.screen.x, current.screen.y, selectSprite(radiusPx),
-                      color, intensity * 0.82F);
+                      color, intensity);
         }
     }
-    const int shockwaveBloom = drawShockwaves(foreground, background, world, occlusionActive);
+    drawGatherGlow(foreground, background, world, occlusionActive, tuning);
+    const int shockwaveBloom = drawShockwaves(foreground, background, world, occlusionActive,
+                                              tuning);
     foregroundBloomSource = foregroundBloomSource || (shockwaveBloom & 1) != 0;
     backgroundBloomSource = backgroundBloomSource || (shockwaveBloom & 2) != 0;
 
@@ -499,12 +516,16 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         addBloom(backgroundBloomBuffer_, tuning.bloomStrength, backgroundGlow_);
     }
     const float inverse255 = 1.0F / 255.0F;
-    const auto toneMap = [](float value) -> unsigned char {
+    const float impactPulse = std::clamp(worldStats.impactPulse, 0.0F, 1.0F);
+    // A short exposure lift on top of the bloom pulse: both backends apply the
+    // same curve so a burst matches across CPU and GPU.
+    const float pulseGain = 1.0F + 0.12F * impactPulse;
+    const auto toneMap = [](float value) -> float {
         if (value > 0.88F) {
             const float over = (value - 0.88F) / 0.12F;
             value = 0.88F + 0.12F * (over / (1.0F + over));
         }
-        return static_cast<unsigned char>(value * 255.0F + 0.5F);
+        return value;
     };
     for (int y = 0; y < bgrImage.rows; ++y) {
         const float* fgEmission = foreground.ptr<float>(y);
@@ -531,15 +552,19 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             const float bg2 = (bgEmission[offset + 2] +
                                (bgBloom != nullptr ? bgBloom[offset + 2] : 0.0F)) *
                               backgroundVisibility;
-            cameraAndOutputRow[offset] = toneMap(
-                static_cast<float>(cameraAndOutputRow[offset]) * inverse255 +
-                (fg0 + bg0) * kCompositeGain);
-            cameraAndOutputRow[offset + 1] = toneMap(
-                static_cast<float>(cameraAndOutputRow[offset + 1]) * inverse255 +
-                (fg1 + bg1) * kCompositeGain);
-            cameraAndOutputRow[offset + 2] = toneMap(
-                static_cast<float>(cameraAndOutputRow[offset + 2]) * inverse255 +
-                (fg2 + bg2) * kCompositeGain);
+            const auto outputByte = [&](float cameraByte, float emission) {
+                const float value = toneMap(static_cast<float>(cameraByte) * inverse255 +
+                                            emission * look::kCompositeGain) *
+                                    pulseGain;
+                return static_cast<unsigned char>(
+                    std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+            };
+            cameraAndOutputRow[offset] =
+                outputByte(cameraAndOutputRow[offset], fg0 + bg0);
+            cameraAndOutputRow[offset + 1] =
+                outputByte(cameraAndOutputRow[offset + 1], fg1 + bg1);
+            cameraAndOutputRow[offset + 2] =
+                outputByte(cameraAndOutputRow[offset + 2], fg2 + bg2);
         }
     }
 }

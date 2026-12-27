@@ -67,6 +67,12 @@ particles::VisualTuning loadVisualTuning() {
     tuning.trailStrength = std::clamp(
         settings.value(QStringLiteral("trailStrength"), tuning.trailStrength).toFloat(),
         0.20F, 1.50F);
+    tuning.coreGlow = std::clamp(
+        settings.value(QStringLiteral("coreGlow"), tuning.coreGlow).toFloat(),
+        0.0F, 2.00F);
+    tuning.impactStrength = std::clamp(
+        settings.value(QStringLiteral("impactStrength"), tuning.impactStrength).toFloat(),
+        0.0F, 1.80F);
     tuning.occlusionEnabled =
         settings.value(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled).toBool();
     settings.endGroup();
@@ -398,6 +404,8 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) const {
     settings.setValue(QStringLiteral("flingSensitivity"), tuning.flingSensitivity);
     settings.setValue(QStringLiteral("bloomStrength"), tuning.bloomStrength);
     settings.setValue(QStringLiteral("trailStrength"), tuning.trailStrength);
+    settings.setValue(QStringLiteral("coreGlow"), tuning.coreGlow);
+    settings.setValue(QStringLiteral("impactStrength"), tuning.impactStrength);
     settings.setValue(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled);
     settings.endGroup();
     settings.setValue(QStringLiteral("video/enhancementEnabled"),

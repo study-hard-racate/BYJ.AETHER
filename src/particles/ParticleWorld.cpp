@@ -81,21 +81,28 @@ void ParticleWorld::initializeParticle(Particle& particle, bool randomizeHome) {
     particle.driftAmplitude = 0.025F + random01() * 0.075F;
     particle.twinklePhase = random01() * kTwoPi;
     particle.ribbonPhase = particle.twinklePhase * 1.6180339F;
+    // Three ambient depths: far dust, a mid mist veil and a sparse near-bokeh
+    // layer. Each layer owns its own depth band so the idle scene has parallax
+    // instead of one flat plane of dots.
     const float rolePick = particle.twinklePhase / kTwoPi;
-    if (rolePick < 0.48F) {
-        particle.visualRole = ParticleVisualRole::InkSmoke;
-        particle.baseBrightness = 0.10F + 0.10F * rolePick;
-        particle.sizeWorld = 0.010F + 0.007F * rolePick;
-    } else if (rolePick < 0.86F) {
-        particle.visualRole = ParticleVisualRole::StarDust;
-        const float local = (rolePick - 0.48F) / 0.38F;
-        particle.baseBrightness = 0.18F + 0.24F * local;
-        particle.sizeWorld = 0.005F + 0.006F * local;
+    if (rolePick < 0.52F) {
+        const float local = rolePick / 0.52F;
+        particle.visualRole = ParticleVisualRole::AmbientDust;
+        particle.baseBrightness = 0.26F + 0.26F * local;
+        particle.sizeWorld = 0.0045F + 0.0040F * local;
+        particle.ambientHome[2] = -0.95F + 0.55F * random01();
+    } else if (rolePick < 0.91F) {
+        const float local = (rolePick - 0.52F) / 0.39F;
+        particle.visualRole = ParticleVisualRole::AmbientMist;
+        particle.baseBrightness = 0.07F + 0.07F * local;
+        particle.sizeWorld = 0.012F + 0.012F * local;
+        particle.ambientHome[2] = -0.45F + 0.85F * random01();
     } else {
-        particle.visualRole = ParticleVisualRole::WarmMote;
-        const float local = (rolePick - 0.86F) / 0.14F;
-        particle.baseBrightness = 0.25F + 0.25F * local;
-        particle.sizeWorld = 0.006F + 0.005F * local;
+        const float local = (rolePick - 0.91F) / 0.09F;
+        particle.visualRole = ParticleVisualRole::AmbientBokeh;
+        particle.baseBrightness = 0.18F + 0.16F * local;
+        particle.sizeWorld = 0.040F + 0.032F * local;
+        particle.ambientHome[2] = 0.30F + 0.65F * random01();
     }
     particle.brightness = particle.baseBrightness;
     particle.hasSavedVelocity = false;
@@ -289,34 +296,38 @@ void ParticleWorld::startGather(const cv::Vec3f& target) {
         particle.velocity = {0.0F, 0.0F, 0.0F};
         particle.orbitAngle = random01() * kTwoPi;
         const float rolePick = random01();
-        if (rolePick < 0.10F) {
+        if (rolePick < 0.13F) {
+            // Dense incandescent core so the gathered orb has a real centre.
             particle.visualRole = ParticleVisualRole::EnergyCore;
-            particle.orbitRadius = 0.028F + 0.070F * std::cbrt(random01());
-            particle.orbitAngularSpeed = 2.1F + random01() * 1.3F;
+            particle.orbitRadius = 0.022F + 0.062F * std::cbrt(random01());
+            particle.orbitAngularSpeed = 2.4F + random01() * 1.6F;
             particle.orbitElevation = std::asin(std::clamp(random01() * 1.25F - 0.625F,
                                                            -1.0F, 1.0F));
-            particle.baseBrightness = 0.86F + random01() * 0.12F;
-        } else if (rolePick < 0.55F) {
+            particle.baseBrightness = 0.92F + random01() * 0.08F;
+        } else if (rolePick < 0.53F) {
+            // Cool shell keeps its distance from the warm core so overlap cannot
+            // average the two hues into grey.
             particle.visualRole = ParticleVisualRole::EnergyShell;
-            particle.orbitRadius = 0.115F + 0.205F * std::cbrt(random01());
-            particle.orbitAngularSpeed = 1.2F + random01() * 1.4F;
+            particle.orbitRadius = 0.118F + 0.155F * std::cbrt(random01());
+            particle.orbitAngularSpeed = 1.4F + random01() * 1.5F;
             particle.orbitElevation = std::asin(std::clamp(random01() * 1.70F - 0.85F,
                                                            -1.0F, 1.0F));
-            particle.baseBrightness = 0.34F + random01() * 0.22F;
-        } else if (rolePick < 0.80F) {
+            particle.baseBrightness = 0.44F + random01() * 0.18F;
+        } else if (rolePick < 0.79F) {
             particle.visualRole = ParticleVisualRole::EnergyRibbon;
-            particle.orbitRadius = 0.145F + 0.165F * random01();
-            particle.orbitAngularSpeed = 2.4F + random01() * 1.1F;
+            particle.orbitRadius = 0.152F + 0.150F * random01();
+            particle.orbitAngularSpeed = 2.6F + random01() * 1.2F;
             // Ribbons live on a few inclined bands instead of a uniform shell.
             particle.orbitElevation = (static_cast<int>(random01() * 4.0F) - 1.5F) * 0.22F;
-            particle.baseBrightness = 0.58F + random01() * 0.18F;
+            particle.baseBrightness = 0.60F + random01() * 0.16F;
         } else {
+            // Outer halo: dim, wide and slow, it only reads once bloom is on.
             particle.visualRole = ParticleVisualRole::EnergyAura;
-            particle.orbitRadius = 0.285F + 0.165F * random01();
-            particle.orbitAngularSpeed = 0.7F + random01() * 0.75F;
+            particle.orbitRadius = 0.315F + 0.205F * random01();
+            particle.orbitAngularSpeed = 0.75F + random01() * 0.70F;
             particle.orbitElevation = std::asin(std::clamp(random01() * 1.8F - 0.9F,
                                                            -1.0F, 1.0F));
-            particle.baseBrightness = 0.12F + random01() * 0.14F;
+            particle.baseBrightness = 0.16F + random01() * 0.14F;
         }
         particle.ribbonPhase = random01() * kTwoPi;
         particle.brightness = particle.baseBrightness;
@@ -362,13 +373,21 @@ void ParticleWorld::updateGathering(float dt) {
 
     for (int index : ball_.members) {
         Particle& particle = particles_[static_cast<std::size_t>(index)];
-        particle.orbitAngle += particle.orbitAngularSpeed * (0.65F + 0.85F * charge) * dt;
+        // Vortex feel: the orbit angle breathes instead of advancing at a
+        // constant rate, so trails wrap around the core instead of radiating.
+        const float vortex = 0.4F + 0.6F * charge;
+        particle.orbitAngle += particle.orbitAngularSpeed * (0.65F + 0.85F * charge) *
+                               (1.0F + 0.20F * std::sin(ball_.ageSec * 3.1F + particle.ribbonPhase)) *
+                               dt;
         const float radius = particle.orbitRadius * radiusScale * orbSizeScale_;
         const float cosElevation = std::cos(particle.orbitElevation);
-        const cv::Vec3f offset{
-            radius * cosElevation * std::cos(particle.orbitAngle),
-            radius * std::sin(particle.orbitElevation),
-            radius * cosElevation * std::sin(particle.orbitAngle),
+        const float swirl = particle.ageSec * 2.4F + particle.ribbonPhase;
+        const float lift = std::sin(swirl) * radius * 0.10F * vortex;
+        const float curl = std::cos(swirl * 0.87F) * radius * 0.09F * vortex;
+        cv::Vec3f offset{
+            radius * cosElevation * std::cos(particle.orbitAngle) + curl * cosElevation,
+            radius * std::sin(particle.orbitElevation) + lift,
+            radius * cosElevation * std::sin(particle.orbitAngle) + curl * 0.55F,
         };
         const cv::Vec3f target = ball_.center + offset;
         cv::Vec3f acceleration = (target - particle.position) * (omega * omega) -
@@ -381,16 +400,18 @@ void ParticleWorld::updateGathering(float dt) {
         particle.position += particle.velocity * dt;
         particle.ageSec += dt;
         particle.brightness = particle.baseBrightness * (0.78F + 0.22F * charge);
-        float roleSize = 0.85F;
+        float roleSize = 0.90F;
         if (particle.visualRole == ParticleVisualRole::EnergyCore) {
-            roleSize = 0.68F;
-            particle.brightness = std::min(1.0F, particle.brightness * 1.10F);
+            roleSize = 0.60F;
+            particle.brightness = std::min(1.0F, particle.brightness * 1.12F);
+        } else if (particle.visualRole == ParticleVisualRole::EnergyShell) {
+            roleSize = 1.02F;
         } else if (particle.visualRole == ParticleVisualRole::EnergyRibbon) {
-            roleSize = 0.86F;
+            roleSize = 0.88F;
         } else if (particle.visualRole == ParticleVisualRole::EnergyAura) {
-            roleSize = 1.18F;
+            roleSize = 1.55F;
         }
-        particle.sizeWorld = (0.0065F + 0.0065F * particle.orbitRadius / 0.35F) *
+        particle.sizeWorld = (0.0060F + 0.0075F * particle.orbitRadius / 0.35F) *
                              roleSize * std::sqrt(orbSizeScale_);
     }
 }
@@ -428,23 +449,24 @@ void ParticleWorld::explodeBall(const cv::Vec3f& center, const cv::Vec3f& inheri
         cv::Vec3f direction = radial;
         float speed = 1.0F;
         float lifetime = 2.6F;
-        if (family < 0.15F) {
-            // Small, fast embers carry the release direction.
+        if (family < 0.20F) {
+            // Small, fast embers carry the release direction and the longest
+            // spark tails of the burst.
             direction = normalizedOr(preferred + random * 0.24F + radial * 0.12F, preferred);
-            speed = (1.45F + random01() * 1.25F) * speedScale;
+            speed = (1.70F + random01() * 1.45F) * speedScale;
             particle.visualRole = ParticleVisualRole::Ember;
-            particle.baseBrightness = 0.72F + random01() * 0.16F;
+            particle.baseBrightness = 0.76F + random01() * 0.16F;
             particle.sizeWorld = (0.006F + random01() * 0.004F) * particleSizeScale;
-            lifetime = 1.6F + random01() * 0.9F;
-        } else if (family < 0.48F) {
+            lifetime = 1.7F + random01() * 0.9F;
+        } else if (family < 0.50F) {
             // Slow ink mist supplies volume and does not form a starburst.
             direction = normalizedOr(radial * 0.72F + random * 0.72F - preferred * 0.16F,
                                      radial);
-            speed = (0.34F + random01() * 0.62F) * speedScale;
+            speed = (0.36F + random01() * 0.68F) * speedScale;
             particle.visualRole = ParticleVisualRole::InkPlume;
-            particle.baseBrightness = 0.20F + random01() * 0.18F;
+            particle.baseBrightness = 0.22F + random01() * 0.18F;
             particle.sizeWorld = (0.012F + random01() * 0.009F) * particleSizeScale;
-            lifetime = 3.0F + random01() * 1.5F;
+            lifetime = 3.0F + random01() * 1.35F;
         } else {
             // Directional wings use curved, tangential bands instead of a
             // uniform radial fan. Sign follows the particle's side of the axis.
@@ -453,13 +475,13 @@ void ParticleWorld::explodeBall(const cv::Vec3f& center, const cv::Vec3f& inheri
             direction = normalizedOr(preferred * (0.42F + 0.38F * directionalStrength) +
                                          side * (sign * crossGain) + radial * 0.24F,
                                      preferred);
-            speed = (0.74F + random01() * 1.10F) * speedScale;
-            particle.visualRole = family < 0.76F
+            speed = (0.85F + random01() * 1.25F) * speedScale;
+            particle.visualRole = family < 0.78F
                                       ? ParticleVisualRole::EnergyRibbon
                                       : ParticleVisualRole::EnergyShell;
-            particle.baseBrightness = 0.48F + random01() * 0.22F;
+            particle.baseBrightness = 0.50F + random01() * 0.22F;
             particle.sizeWorld = (0.007F + random01() * 0.006F) * particleSizeScale;
-            lifetime = 2.2F + random01() * 1.4F;
+            lifetime = 2.2F + random01() * 1.3F;
         }
         particle.velocity = inheritedVelocity +
                             direction * speed * (0.86F + 0.14F * directionalStrength);
@@ -535,8 +557,9 @@ void ParticleWorld::spawnShockwave(const cv::Vec3f& center, float strength) {
     slot->active = true;
     slot->center = center;
     slot->ageSec = 0.0F;
-    slot->lifetimeSec = 0.52F;
-    slot->maxRadius = 0.95F * strength * orbSizeScale_;
+    slot->lifetimeSec = 0.62F;
+    slot->maxRadius = 1.08F * strength * orbSizeScale_;
+    slot->strength = strength;
 }
 
 void ParticleWorld::stepFixed(float dt) {
@@ -687,6 +710,18 @@ ParticleWorldStats ParticleWorld::stats() const {
     result.charge = ball_.phase == BallPhase::Gathering
                         ? std::clamp(ball_.ageSec / 1.5F, 0.0F, 1.0F)
                         : 0.0F;
+    // Release shockwaves own the transient impact envelope. Both backends read
+    // this single value so the burst flash cannot drift between CPU and GPU.
+    float pulse = 0.0F;
+    for (const Shockwave& shockwave : shockwaves_) {
+        if (!shockwave.active || shockwave.lifetimeSec <= 0.0F) {
+            continue;
+        }
+        const float remaining = 1.0F - std::clamp(shockwave.ageSec / shockwave.lifetimeSec,
+                                                  0.0F, 1.0F);
+        pulse += shockwave.strength * remaining * remaining;
+    }
+    result.impactPulse = std::clamp(pulse, 0.0F, 1.0F);
     result.frozen = frozen_;
     result.sceneTimeSec = sceneTime_;
     return result;

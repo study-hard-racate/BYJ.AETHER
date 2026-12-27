@@ -1,5 +1,7 @@
 #include "particles/D3D11Renderer.h"
 
+#include "particles/NebulaLook.h"
+
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
@@ -38,7 +40,7 @@ struct alignas(16) FrameConstants {
     float exposureEv = 0.0F;
     float enhancementStrength = 0.0F;
     float cinematicStrength = 0.0F;
-    float padding3 = 0.0F;
+    float impactPulse = 0.0F;
     float whiteBalanceB = 1.0F;
     float whiteBalanceG = 1.0F;
     float whiteBalanceR = 1.0F;
@@ -110,7 +112,7 @@ cbuffer FrameCB : register(b0) {
     float exposureEv;
     float enhancementStrength;
     float cinematicStrength;
-    float pad3;
+    float impactPulse;
     float whiteBalanceB;
     float whiteBalanceG;
     float whiteBalanceR;
@@ -140,10 +142,13 @@ struct SpriteVSOut {
 
 SpriteVSOut VSSprite(QuadIn quad, SpriteInstanceIn inst) {
     SpriteVSOut output;
-    float2 pixel = inst.center + quad.corner * inst.radius * 1.18;
+    // The quad is twice the requested radius and the kernel below matches the
+    // software sprite table, so one radius means the same footprint on both
+    // backends.
+    float2 pixel = inst.center + quad.corner * inst.radius * 2.0;
     output.position = float4(pixel.x / viewport.x * 2.0 - 1.0,
                              1.0 - pixel.y / viewport.y * 2.0, 0.0, 1.0);
-    output.local = quad.corner * 1.18;
+    output.local = quad.corner * 2.0;
     output.energy = inst.energy;
     output.color = inst.color.rgb;
     return output;
@@ -153,7 +158,7 @@ float4 spriteColor(SpriteVSOut input) {
     float r2 = dot(input.local, input.local);
     if (r2 >= 1.0) discard;
     float edge = (1.0 - r2) * (1.0 - r2);
-    float weight = exp(-2.60 * r2) * edge * input.energy;
+    float weight = exp(-4.15 * r2) * edge * input.energy;
     return float4(input.color * weight, weight);
 }
 
@@ -296,12 +301,14 @@ RingVSOut VSRing(QuadIn quad, RingInstanceIn inst) {
 float4 ringColor(RingVSOut input) {
     float2 delta = input.pixel - input.center;
     float distanceFromCenter = length(delta);
+    // A wide gaussian skirt replaces the old hard one-pixel rim, so the wave
+    // reads as a soft pressure shell instead of a drawn circle.
     float band = abs(distanceFromCenter - input.radius) / max(input.width, 0.5);
-    if (band >= 1.0) discard;
+    if (band >= 1.75) discard;
     float angle = atan2(delta.y, delta.x);
-    float inkBreak = 0.50 + 0.50 * smoothstep(-0.35, 0.45, sin(angle * 5.0 + input.phase));
-    float edge = (1.0 - band * band) * (1.0 - band * band);
-    float weight = exp(-2.8 * band * band) * edge * inkBreak * input.energy;
+    float inkBreak = 0.55 + 0.45 * smoothstep(-0.35, 0.45, sin(angle * 5.0 + input.phase));
+    float edge = saturate(1.0 - band / 1.75);
+    float weight = exp(-1.85 * band * band) * edge * edge * inkBreak * input.energy;
     return float4(input.color * weight, weight);
 }
 
@@ -427,10 +434,13 @@ float4 PSFinal(FullscreenOut input) : SV_TARGET {
             backgroundBloom += BackgroundBloom0.SampleLevel(LinearSampler, input.uv + offset, 0).rgb * weights[r];
         }
     }
-    float glowGain = bloomStrength * 4.0;
+    // Shared with the CPU renderer: same composite gain, same bloom multiplier
+    // and the same short exposure lift after an impact.
+    float glowGain = bloomStrength * 3.60;
     float3 color = camera + (foreground + background +
-                             (foregroundBloom + backgroundBloom * visibility) * glowGain) * 1.90;
+                             (foregroundBloom + backgroundBloom * visibility) * glowGain) * 1.75;
     color = float3(toneChannel(color.r), toneChannel(color.g), toneChannel(color.b));
+    color *= 1.0 + 0.12 * impactPulse;
     return float4(saturate(color), 1.0);
 }
 )HLSL";
@@ -441,6 +451,8 @@ struct Style {
     float radiusScale = 1.0F;
     float trailSeconds = 0.0F;
     float curveGain = 0.0F;
+    float vortex = 0.0F;
+    bool emissive = true;
 };
 
 float vectorLength(const cv::Vec3f& value) {
@@ -448,51 +460,22 @@ float vectorLength(const cv::Vec3f& value) {
 }
 
 Style styleFor(const Particle& particle, const ParticleWorldStats& worldStats) {
+    const look::RoleStyle shared =
+        look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
     Style style;
-    switch (particle.visualRole) {
-        case ParticleVisualRole::InkSmoke:
-            style = {{0.55F, 0.40F, 0.32F}, particle.brightness * 0.44F, 1.08F, 0.0F, 0.0F};
-            break;
-        case ParticleVisualRole::StarDust:
-            style = {{0.92F, 0.70F, 0.42F}, particle.brightness * 0.52F, 0.95F, 0.0F, 0.0F};
-            break;
-        case ParticleVisualRole::WarmMote:
-            style = {{0.28F, 0.52F, 0.95F}, particle.brightness * 0.60F, 0.88F, 0.0F, 0.0F};
-            break;
-        case ParticleVisualRole::EnergyCore:
-            style = {{0.14F, 0.42F, 1.00F},
-                     particle.brightness * (0.44F + 0.12F * worldStats.charge),
-                     0.76F, 0.040F, 0.20F};
-            break;
-        case ParticleVisualRole::EnergyShell:
-            style = {{0.90F, 0.64F, 0.44F}, particle.brightness * 0.44F,
-                     1.0F, 0.046F, 0.45F};
-            break;
-        case ParticleVisualRole::EnergyRibbon:
-            style = {{0.95F, 0.52F, 0.46F}, particle.brightness * 0.55F,
-                     0.86F, 0.092F, 1.0F};
-            break;
-        case ParticleVisualRole::EnergyAura:
-            style = {{0.68F, 0.48F, 0.40F}, particle.brightness * 0.24F,
-                     1.22F, 0.052F, 0.72F};
-            break;
-        case ParticleVisualRole::InkPlume:
-            style = {{0.72F, 0.55F, 0.42F}, particle.brightness * 0.32F,
-                     1.16F, 0.070F, 0.85F};
-            break;
-        case ParticleVisualRole::Ember:
-            style = {{0.16F, 0.40F, 1.00F}, particle.brightness * 0.58F,
-                     0.82F, 0.108F, 0.38F};
-            break;
-    }
+    style.bgr = shared.color.vec();
+    style.intensity = shared.energy;
+    style.radiusScale = shared.radiusScale;
+    style.trailSeconds = shared.trailSeconds;
+    style.curveGain = shared.trailCurve;
+    style.emissive = shared.emissive;
     if (particle.state == ParticleState::Launched) {
-        style.intensity *= 0.94F;
+        style.intensity *= 0.96F;
         style.radiusScale *= 1.04F;
     } else if (particle.state == ParticleState::Gathered) {
-        // Early gathering transports particles across the whole frame. Short,
-        // curved ribbons here avoid a hard radial starburst; longer directional
-        // plumes remain reserved for launch and release.
-        style.trailSeconds *= 0.58F;
+        // Curled tails while the orb is held; the vortex term matches the 0..1
+        // ramp used by the software renderer's arch widening.
+        style.vortex = 0.55F + 0.45F * worldStats.charge;
     }
     return style;
 }
@@ -886,13 +869,15 @@ struct D3D11Renderer::Impl {
     }
 
     void updateConstants(float width, float height, float dx = 0.0F, float dy = 0.0F,
-                         float bloomStrength = 0.0F, const VideoGrade* grade = nullptr) {
+                         float bloomStrength = 0.0F, const VideoGrade* grade = nullptr,
+                         float impactPulse = 0.0F) {
         FrameConstants constants;
         constants.width = width;
         constants.height = height;
         constants.directionX = dx;
         constants.directionY = dy;
         constants.bloomStrength = bloomStrength;
+        constants.impactPulse = std::clamp(impactPulse, 0.0F, 1.0F);
         if (grade != nullptr) {
             constants.exposureEv = grade->exposureEv;
             constants.enhancementStrength = grade->enhancementStrength;
@@ -1036,7 +1021,13 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         if (!current.visible) continue;
         const Style style = styleFor(particle, worldStats);
         float radiusPx = particle.sizeWorld * focal / std::max(current.depth, 0.05F) * particleScale;
-        radiusPx = std::clamp(radiusPx * style.radiusScale, 0.48F, 12.0F * particleScale);
+        const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
+                                    ? look::kAmbientBokehRadiusPx * particleScale
+                                    : (particle.state == ParticleState::Ambient
+                                           ? look::kAmbientRadiusPx * particleScale
+                                           : 13.0F * particleScale);
+        radiusPx = std::clamp(radiusPx * style.radiusScale, 1.0F,
+                              std::max(1.0F, maxRadius));
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(particle.position)[2] < 0.0F;
         const SpriteInstance sprite = makeSprite(current.screen.x, current.screen.y,
@@ -1060,8 +1051,11 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         const float dy = current.screen.y - previous.screen.y;
         const float screenLength = std::sqrt(dx * dx + dy * dy);
         if (screenLength < 1.0F) continue;
-        const float bend = std::min(18.0F, screenLength * (0.07F + 0.10F * style.curveGain)) *
-                           std::sin(particle.ribbonPhase + particle.ageSec * 1.35F) * style.curveGain;
+        const float curveLength = std::min(22.0F, screenLength * (0.07F + 0.10F * style.curveGain)) *
+                                  (1.0F + 0.70F * style.vortex);
+        const float curvePhase = particle.ribbonPhase +
+                                 particle.ageSec * (1.35F + 2.10F * style.vortex);
+        const float bend = curveLength * std::sin(curvePhase) * style.curveGain;
         const float perpendicularX = -dy / screenLength;
         const float perpendicularY = dx / screenLength;
         RibbonInstance ribbon;
@@ -1071,39 +1065,84 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         ribbon.p1y = (previous.screen.y + current.screen.y) * 0.5F + perpendicularY * bend;
         ribbon.p2x = current.screen.x;
         ribbon.p2y = current.screen.y;
-        ribbon.width = std::max(0.55F, radiusPx);
+        ribbon.width = std::max(1.10F, radiusPx * 2.0F);
         ribbon.energy = style.intensity * trailGain * 0.36F;
         ribbon.red = style.bgr[2];
         ribbon.green = style.bgr[1];
         ribbon.blue = style.bgr[0];
-        ribbon.phase = particle.ribbonPhase + particle.ageSec * 1.35F;
+        ribbon.phase = curvePhase;
         std::vector<RibbonInstance>& ribbonTarget = behind ? bgRibbons : fgRibbons;
         if (ribbonTarget.size() < static_cast<std::size_t>(kMaxParticleInstances)) {
             ribbonTarget.push_back(ribbon);
         }
     }
 
+    const float impactGain = std::clamp(tuning.impactStrength, 0.0F, 1.80F);
     for (const Shockwave& shockwave : world.shockwaves()) {
         if (!shockwave.active || shockwave.lifetimeSec <= 0.0F) continue;
         const float progress = std::clamp(shockwave.ageSec / shockwave.lifetimeSec, 0.0F, 1.0F);
-        const float fade = std::pow(1.0F - progress, 1.35F);
+        const float fade = std::pow(1.0F - progress, 1.55F);
         const float worldRadius = shockwave.maxRadius * std::pow(progress, 0.58F);
         const ProjectedPoint center = camera.project(shockwave.center, width, height);
         if (!center.visible || center.depth <= 0.05F) continue;
+        const bool behind = occlusionActive &&
+                            camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
+        std::vector<RingInstance>& rings = behind ? bgRings : fgRings;
+        // Two concentric bands: a bright narrow rim plus a wide dim skirt, the
+        // GPU counterpart of the three soft strokes used by the CPU renderer.
         RingInstance ring;
         ring.centerX = center.screen.x;
         ring.centerY = center.screen.y;
         ring.radius = worldRadius * focal / center.depth;
-        ring.width = progress < 0.28F ? 2.0F : 1.35F;
-        ring.energy = fade * 0.36F;
-        ring.red = 0.52F;
-        ring.green = 0.62F;
-        ring.blue = 0.72F;
         ring.phase = shockwave.ageSec * 3.7F + shockwave.center[0];
-        const bool behind = occlusionActive &&
-                            camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
-        std::vector<RingInstance>& target = behind ? bgRings : fgRings;
-        if (target.size() < static_cast<std::size_t>(kMaxRingInstances)) target.push_back(ring);
+        ring.width = 2.4F;
+        ring.energy = fade * look::kShockwaveCoreEnergy * impactGain;
+        ring.red = look::kShockwaveCoreColor.r;
+        ring.green = look::kShockwaveCoreColor.g;
+        ring.blue = look::kShockwaveCoreColor.b;
+        if (rings.size() < static_cast<std::size_t>(kMaxRingInstances)) rings.push_back(ring);
+        RingInstance halo = ring;
+        halo.width = 9.0F;
+        halo.energy = fade * look::kShockwaveHaloEnergy * impactGain;
+        halo.red = look::kShockwaveHaloColor.r;
+        halo.green = look::kShockwaveHaloColor.g;
+        halo.blue = look::kShockwaveHaloColor.b;
+        if (rings.size() < static_cast<std::size_t>(kMaxRingInstances)) rings.push_back(halo);
+
+        const float flashGain = std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
+                                (0.6F + 0.4F * shockwave.strength) * impactGain;
+        if (flashGain > 0.005F) {
+            const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
+            std::vector<SpriteInstance>& flash = behind ? bgEnergy : fgEnergy;
+            for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
+                const look::GlowLayer& glow = look::kImpactGlow[i];
+                flash.push_back(makeSprite(center.screen.x, center.screen.y,
+                                           std::max(1.6F, flashRadius * glow.radiusScale),
+                                           glow.energy * flashGain, glow.color.vec()));
+            }
+        }
+    }
+
+    const BallGroup& ball = world.ball();
+    if (ball.phase != BallPhase::Inactive) {
+        const ProjectedPoint center = camera.project(ball.center, width, height);
+        if (center.visible && center.depth > 0.05F) {
+            const float charge = ball.phase == BallPhase::Gathering ? worldStats.charge : 1.0F;
+            const float corePx = 0.098F * std::clamp(tuning.orbSizeScale, 0.50F, 1.80F) *
+                                 (0.82F + 0.34F * charge) * focal / center.depth;
+            const float glowGain = std::clamp(tuning.coreGlow, 0.0F, 2.0F) *
+                                   (1.0F + 0.18F * worldStats.impactPulse);
+            const bool behind = occlusionActive &&
+                                camera.worldToCameraRotated(ball.center)[2] < 0.0F;
+            std::vector<SpriteInstance>& glowTarget = behind ? bgEnergy : fgEnergy;
+            for (std::size_t i = 0; i < look::kGatherGlowCount; ++i) {
+                const look::GlowLayer& glow = look::kGatherGlow[i];
+                glowTarget.push_back(makeSprite(
+                    center.screen.x, center.screen.y,
+                    std::max(1.6F, corePx * glow.radiusScale),
+                    glow.energy * glowGain * (0.55F + 0.45F * charge), glow.color.vec()));
+            }
+        }
     }
 
     cv::cvtColor(bgrImage, impl_->cameraBgra, cv::COLOR_BGR2BGRA);
@@ -1192,7 +1231,7 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     };
     impl_->updateConstants(static_cast<float>(width), static_cast<float>(height),
                            0.0F, 0.0F, tuning.bloomStrength > 0.002F ? tuning.bloomStrength : 0.0F,
-                           &videoGrade);
+                           &videoGrade, worldStats.impactPulse);
     D3D11_VIEWPORT fullViewport{};
     fullViewport.Width = static_cast<float>(width);
     fullViewport.Height = static_cast<float>(height);

@@ -18,6 +18,9 @@ struct VisualTuning {
     float flingSensitivity = 1.00F;   // release / throw gesture sensitivity
     float bloomStrength = 0.62F;      // software bloom amount
     float trailStrength = 0.90F;      // softened velocity trail amount
+    // Nebula energy pass. Both backends read the same values.
+    float coreGlow = 1.00F;           // gathered core / shell halo gain
+    float impactStrength = 1.00F;     // shockwave band and burst flash gain
     bool occlusionEnabled = true;
     // Display-copy grading. These values never feed back into gesture
     // detection or the raw camera buffer used by inference.

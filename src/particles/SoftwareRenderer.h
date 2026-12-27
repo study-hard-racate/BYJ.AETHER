@@ -37,9 +37,15 @@ private:
                                  const Sprite& sprite, const cv::Vec3f& color,
                                  float strength, const cv::Mat* personAlpha);
     void addBloom(const cv::Mat& emission, float strength, cv::Mat& glow) const;
+    // Bright core, cool shell and wide haze drawn straight into the HDR layers
+    // so the gathered nebula has a light source instead of only orbiting dots.
+    void drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
+                        const ParticleWorld& world, bool occlusionActive,
+                        const VisualTuning& tuning) const;
     // Returns bit 0 when foreground bloom was written and bit 1 for background.
     int drawShockwaves(cv::Mat& foreground, cv::Mat& background,
-                       const ParticleWorld& world, bool occlusionActive) const;
+                       const ParticleWorld& world, bool occlusionActive,
+                       const VisualTuning& tuning) const;
 
     std::vector<Sprite> sprites_;
     mutable cv::Mat foregroundBuffer_;
@@ -49,6 +55,7 @@ private:
     mutable cv::Mat foregroundGlow_;
     mutable cv::Mat backgroundGlow_;
     mutable cv::Mat ringMask_;
+    mutable cv::Mat ringStrokeMask_;
     mutable cv::Mat bloomQuarter_;
     mutable cv::Mat bloomTight_;
     mutable cv::Mat bloomEighth_;

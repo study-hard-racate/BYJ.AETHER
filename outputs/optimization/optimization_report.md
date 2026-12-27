@@ -145,3 +145,26 @@ Qt Creator 默认 `NMake Makefiles JOM` 在本机中文 MSVC 环境下生成的�
 | 打包运行 | `dist\\AETHER-0.3.0-win64` 中程序从随包模型目录启动并自动启用 GPU，4 秒冒烟正常退出 |
 
 本轮没有宣称完成第 9、11 节的全部发布门槛：5 人首次使用实验、正式 30 分钟混合手势长稳、20 次连续开关窗、真实拔插摄像头、多显卡/DPI 干净机矩阵仍需按文档执行。GPU 基准与本机冒烟也不能替代其它硬件的帧率结论。
+
+## 11. v0.3.1 “星云能量感”画面优化
+
+目标：解决环境画面太空太暗、聚集缺少明亮核心、爆炸核心偏小与冲击力不足、蓝橙混色发灰四个问题，同时保持两个后端视觉一致并控制帧率代价。
+
+- 纵深分层：环境角色改为 `AmbientDust`（远景尘埃，52%，z 偏负）、`AmbientMist`（中层雾气，39%）、`AmbientBokeh`（近景大光斑，9%，z 偏正）。三层各有独立亮度、世界尺寸与景深带，环境场景不再是单一平面上的小点。
+- 聚集：新增 `drawGatherGlow` 及 GPU 对应实现，在球心叠三层发光（暖白亮核 0.62R、冷色壳 1.9R、外层雾 4.0R）；核心角色占比提升到 13% 且半径收紧到 0.022～0.084，冷色壳下限放宽到 0.118，避免蓝橙在同一半径叠成灰。聚集态拖尾按 `vortex = 0.55 + 0.45 × charge` 加长弯曲相位，形成绕核涡流。
+- 爆炸：`Shockwave` 增加 `strength` 字段，寿命 0.52→0.62 s、半径 0.95→1.08 倍；CPU 用三条由粗到细的最大值叠加描边模拟柔性波带，GPU 用芯/晕两个 Ring 实例配合高斯裙摆着色器；释放瞬间在中心叠暖白闪光层并提高 `impactPulse`，驱动 Bloom 与 12% 的短曝光抬升。
+- 统一分级：两端共用 `look::kCompositeGain = 1.75`、`look::kBloomGain = 3.60`；GPU 精灵改用与 CPU 精灵表一致的 `exp(-4.15 r²)(1-r²)²` 核并统一 2 倍半径方片，Ribbon 宽度同步乘 2。基准实测同一场景 CPU/GPU 平均亮度比为 ambient 1.12、gather 1.16、explode 1.06。
+- 参数：`VisualTuning` 新增 `coreGlow`（默认 1.00）与 `impactStrength`（默认 1.00），经 `VisionWorker` 原子量下发并写入本机配置（`visual/coreGlow`、`visual/impactStrength`）。
+
+本机（i7-13700H / RTX 4060 Laptop / 1280×720）测得：
+
+| 场景 | 优化前 CPU | 优化后 CPU | 优化前 GPU P95 | 优化后 GPU P95 |
+| --- | --- | --- | --- | --- |
+| ambient | 1.14 ms | 3.39 ms | 2.99 ms | 2.88 ms |
+| gather | 13.65 ms | 18.74 ms | 3.04 ms | 3.04 ms |
+| explode | 15.38 ms | 19.43 ms | 3.20 ms | 3.15 ms |
+| launch + burst | 14.22 ms | 19.11 ms | — | — |
+
+CPU 后端仍保持 51 fps 以上，默认 GPU 后端开销基本不变（含回读 2.6～2.7 ms 均值）。截图对比方法：同一 `aether_particle_benchmark` / `aether_gpu_renderer_benchmark` 可执行文件、同一默认机位、同一 `0xA37E2026` 种子与同一帧序号（ambient 第 120 帧、gather 第 60 帧、explode 第 6 帧）；优化前图存于 `outputs/visual/before`，优化后图存于 `outputs/visual/after`。
+
+已知限制：CPU 后端因大光斑与更长拖尾，环境与爆发场景的软件渲染耗时约为优化前的 1.3～3 倍；近景光斑上限 14 px 是对 CPU 填充率的折中，GPU 后端虽有余量但与 CPU 保持一致以维持双后端同观感。

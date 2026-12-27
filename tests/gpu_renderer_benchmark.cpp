@@ -28,6 +28,13 @@ gesture::GestureEvent event(gesture::GestureEventType type) {
     return value;
 }
 
+// advance() clamps to a few fixed steps, so the benchmark explicitly steps the
+// simulation: this keeps CPU and GPU reference frames in the same scene state.
+void advanceSeconds(ParticleWorld& world, double seconds) {
+    const int steps = static_cast<int>(std::lround(seconds * 60.0));
+    for (int i = 0; i < steps; ++i) world.stepFixed();
+}
+
 struct Result {
     double cpuMs = 0.0;
     double gpuMs = 0.0;
@@ -105,15 +112,15 @@ int main(int argc, char** argv) {
         world.setPalmTargetWorld({0.0F, 0.08F, 0.0F}, true);
         cv::Mat mask(720, 1280, CV_32FC1, cv::Scalar(0.0));
         gesture::GestureSnapshot snapshot;
-        world.advance(1.0);
+        advanceSeconds(world, 1.0);
         measure("ambient", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "01_gpu_ambient.jpg");
         world.handleGestureEvents({event(gesture::GestureEventType::RightGatherStarted)}, snapshot);
-        world.advance(1.5);
+        advanceSeconds(world, 1.6);
         measure("gather", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "02_gpu_gather.jpg");
         world.handleGestureEvents({event(gesture::GestureEventType::RightReleaseExplode)}, snapshot);
-        world.advance(0.25);
+        advanceSeconds(world, 0.22);
         measure("explode", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "03_gpu_explode.jpg");
         return 0;

@@ -90,6 +90,8 @@ private:
     std::atomic<float> tuningFling_{1.00F};
     std::atomic<float> tuningBloom_{0.62F};
     std::atomic<float> tuningTrail_{0.90F};
+    std::atomic<float> tuningCoreGlow_{1.00F};
+    std::atomic<float> tuningImpact_{1.00F};
     std::atomic_bool tuningOcclusion_{true};
     std::atomic_bool tuningVideoEnhancement_{true};
     std::atomic<float> tuningVideoEnhancementStrength_{0.85F};
