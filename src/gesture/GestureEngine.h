@@ -8,6 +8,12 @@
 
 namespace aether::gesture {
 
+enum class RoleSwapResult {
+    Unchanged,
+    Applied,
+    Busy,
+};
+
 class GestureEngine {
 public:
     explicit GestureEngine(GestureConfig config = {});
@@ -15,6 +21,8 @@ public:
     GestureSnapshot update(double timestampSec,
                            const std::vector<HandLandmarks>& hands);
     void reset();
+    RoleSwapResult setRolesSwapped(bool swapped);
+    bool rolesSwapped() const { return rolesSwapped_; }
     void setFlingSensitivity(float sensitivity);
     float flingSensitivity() const { return config_.flingSensitivity; }
 
@@ -59,6 +67,7 @@ private:
                               const HandLandmarks& hand);
     void updateMissing(SideTracker& tracker, double timestampSec);
     void refreshSnapshot(SideTracker& tracker, double timestampSec);
+    void clearSessionStateKeepTrackers();
     MotionWindow queryMotionWindow(const SideTracker& tracker,
                                     double endTimeSec) const;
     double postureHoldSeconds(HandPosture posture) const;
@@ -71,7 +80,9 @@ private:
     bool unlocked_ = false;
     InteractionMode mode_ = InteractionMode::WaitingForUnlock;
     double neutralStartSec_ = -1.0;
+    double lastUpdateTimestampSec_ = -1.0;
     float unlockProgress_ = 0.0F;
+    bool rolesSwapped_ = false;
 };
 
 }  // namespace aether::gesture

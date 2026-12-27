@@ -20,6 +20,12 @@ cv::Vec3f normalizedOr(const cv::Vec3f& value, const cv::Vec3f& fallback) {
     return len > 1.0e-6F ? value * (1.0F / len) : fallback;
 }
 
+cv::Vec3f crossProduct(const cv::Vec3f& lhs, const cv::Vec3f& rhs) {
+    return {lhs[1] * rhs[2] - lhs[2] * rhs[1],
+            lhs[2] * rhs[0] - lhs[0] * rhs[2],
+            lhs[0] * rhs[1] - lhs[1] * rhs[0]};
+}
+
 }  // namespace
 
 ParticleWorld::ParticleWorld(int capacity, std::uint32_t seed)
@@ -59,23 +65,45 @@ void ParticleWorld::initializeParticle(Particle& particle, bool randomizeHome) {
     particle.savedVelocity = {0.0F, 0.0F, 0.0F};
     particle.launchOffset = {0.0F, 0.0F, 0.0F};
     particle.state = ParticleState::Ambient;
+    particle.generation = ++nextGeneration_;
+    if (particle.generation == 0U) {
+        particle.generation = ++nextGeneration_;
+    }
     particle.groupId = 0;
     particle.ageSec = 0.0F;
     particle.lifetimeSec = 0.0F;
     particle.baseBrightness = 0.20F + random01() * 0.32F;
     particle.brightness = particle.baseBrightness;
-    particle.sizeWorld = 0.006F + random01() * 0.009F;
     particle.driftPhaseX = random01() * kTwoPi;
     particle.driftPhaseY = random01() * kTwoPi;
     particle.driftPhaseZ = random01() * kTwoPi;
     particle.driftSpeed = 0.18F + random01() * 0.42F;
     particle.driftAmplitude = 0.025F + random01() * 0.075F;
     particle.twinklePhase = random01() * kTwoPi;
+    particle.ribbonPhase = particle.twinklePhase * 1.6180339F;
+    const float rolePick = particle.twinklePhase / kTwoPi;
+    if (rolePick < 0.48F) {
+        particle.visualRole = ParticleVisualRole::InkSmoke;
+        particle.baseBrightness = 0.10F + 0.10F * rolePick;
+        particle.sizeWorld = 0.010F + 0.007F * rolePick;
+    } else if (rolePick < 0.86F) {
+        particle.visualRole = ParticleVisualRole::StarDust;
+        const float local = (rolePick - 0.48F) / 0.38F;
+        particle.baseBrightness = 0.18F + 0.24F * local;
+        particle.sizeWorld = 0.005F + 0.006F * local;
+    } else {
+        particle.visualRole = ParticleVisualRole::WarmMote;
+        const float local = (rolePick - 0.86F) / 0.14F;
+        particle.baseBrightness = 0.25F + 0.25F * local;
+        particle.sizeWorld = 0.006F + 0.005F * local;
+    }
+    particle.brightness = particle.baseBrightness;
     particle.hasSavedVelocity = false;
     particle.locallyActive = false;
 }
 
 void ParticleWorld::reset() {
+    localField_.clear();
     randomState_ = initialSeed_;
     sceneTime_ = 0.0;
     accumulator_ = 0.0;
@@ -110,6 +138,9 @@ void ParticleWorld::setDensityScale(float scale) {
         static_cast<int>(std::lround(5000.0F * clamped)), 1,
         static_cast<int>(particles_.size()));
     if (requested < activeCount_) {
+        if (localField_.active()) {
+            localField_.clear(&particles_);
+        }
         for (int i = requested; i < activeCount_; ++i) {
             Particle& particle = particles_[static_cast<std::size_t>(i)];
             if (particle.state != ParticleState::Ambient || particle.locallyActive) {
@@ -144,6 +175,9 @@ void ParticleWorld::setFrozen(bool frozen) {
     frozen_ = frozen;
     accumulator_ = 0.0;
     if (!frozen) {
+        if (localField_.active()) {
+            localField_.clear(&particles_);
+        }
         for (Particle& particle : particles_) {
             particle.locallyActive = false;
         }
@@ -161,6 +195,17 @@ void ParticleWorld::handleGestureEvents(const std::vector<gesture::GestureEvent>
                 break;
             case gesture::GestureEventType::RightReleaseExplode:
                 if (!frozen_) {
+                    if (event.motion.valid) {
+                        const cv::Point2f pixelDirection = event.motion.directionPxPerSec;
+                        const float magnitude = std::sqrt(pixelDirection.x * pixelDirection.x +
+                                                          pixelDirection.y * pixelDirection.y);
+                        if (magnitude > 1.0F) {
+                            pendingReleaseDirection_ = normalizedOr(
+                                cv::Vec3f{pixelDirection.x / magnitude,
+                                          -pixelDirection.y / magnitude, 0.16F},
+                                pendingReleaseDirection_);
+                        }
+                    }
                     releaseBall(GatherRelease::Explode, {}, 1.0F);
                 }
                 break;
@@ -242,12 +287,39 @@ void ParticleWorld::startGather(const cv::Vec3f& target) {
         particle.ageSec = 0.0F;
         particle.lifetimeSec = 0.0F;
         particle.velocity = {0.0F, 0.0F, 0.0F};
-        particle.orbitRadius = 0.055F + 0.29F * std::cbrt(random01());
         particle.orbitAngle = random01() * kTwoPi;
-        particle.orbitAngularSpeed = 1.5F + random01() * 1.6F;
-        particle.orbitElevation = std::asin(std::clamp(random01() * 2.0F - 1.0F,
-                                                       -1.0F, 1.0F));
-        particle.brightness = 0.72F + random01() * 0.28F;
+        const float rolePick = random01();
+        if (rolePick < 0.10F) {
+            particle.visualRole = ParticleVisualRole::EnergyCore;
+            particle.orbitRadius = 0.028F + 0.070F * std::cbrt(random01());
+            particle.orbitAngularSpeed = 2.1F + random01() * 1.3F;
+            particle.orbitElevation = std::asin(std::clamp(random01() * 1.25F - 0.625F,
+                                                           -1.0F, 1.0F));
+            particle.baseBrightness = 0.86F + random01() * 0.12F;
+        } else if (rolePick < 0.55F) {
+            particle.visualRole = ParticleVisualRole::EnergyShell;
+            particle.orbitRadius = 0.115F + 0.205F * std::cbrt(random01());
+            particle.orbitAngularSpeed = 1.2F + random01() * 1.4F;
+            particle.orbitElevation = std::asin(std::clamp(random01() * 1.70F - 0.85F,
+                                                           -1.0F, 1.0F));
+            particle.baseBrightness = 0.34F + random01() * 0.22F;
+        } else if (rolePick < 0.80F) {
+            particle.visualRole = ParticleVisualRole::EnergyRibbon;
+            particle.orbitRadius = 0.145F + 0.165F * random01();
+            particle.orbitAngularSpeed = 2.4F + random01() * 1.1F;
+            // Ribbons live on a few inclined bands instead of a uniform shell.
+            particle.orbitElevation = (static_cast<int>(random01() * 4.0F) - 1.5F) * 0.22F;
+            particle.baseBrightness = 0.58F + random01() * 0.18F;
+        } else {
+            particle.visualRole = ParticleVisualRole::EnergyAura;
+            particle.orbitRadius = 0.285F + 0.165F * random01();
+            particle.orbitAngularSpeed = 0.7F + random01() * 0.75F;
+            particle.orbitElevation = std::asin(std::clamp(random01() * 1.8F - 0.9F,
+                                                           -1.0F, 1.0F));
+            particle.baseBrightness = 0.12F + random01() * 0.14F;
+        }
+        particle.ribbonPhase = random01() * kTwoPi;
+        particle.brightness = particle.baseBrightness;
         ball_.members.push_back(index);
     }
 }
@@ -273,7 +345,10 @@ void ParticleWorld::releaseBall(GatherRelease release, const cv::Vec3f& launchDi
     }
     if (ball_.phase == BallPhase::Gathering) {
         const float scale = release == GatherRelease::Dissipate ? 0.35F : 1.0F;
-        explodeBall(ball_.center, {}, scale, release == GatherRelease::Dissipate ? 0.7F : 1.0F);
+        explodeBall(ball_.center, {}, scale,
+                    release == GatherRelease::Dissipate ? 0.7F : 1.0F,
+                    pendingReleaseDirection_,
+                    release == GatherRelease::Dissipate ? 0.12F : 0.56F);
         spawnShockwave(ball_.center, release == GatherRelease::Dissipate ? 0.55F : 1.0F);
     }
 }
@@ -305,9 +380,18 @@ void ParticleWorld::updateGathering(float dt) {
         }
         particle.position += particle.velocity * dt;
         particle.ageSec += dt;
-        particle.brightness = 0.72F + 0.28F * charge;
-        particle.sizeWorld = (0.009F + 0.007F * particle.orbitRadius / 0.35F) *
-                             std::sqrt(orbSizeScale_);
+        particle.brightness = particle.baseBrightness * (0.78F + 0.22F * charge);
+        float roleSize = 0.85F;
+        if (particle.visualRole == ParticleVisualRole::EnergyCore) {
+            roleSize = 0.68F;
+            particle.brightness = std::min(1.0F, particle.brightness * 1.10F);
+        } else if (particle.visualRole == ParticleVisualRole::EnergyRibbon) {
+            roleSize = 0.86F;
+        } else if (particle.visualRole == ParticleVisualRole::EnergyAura) {
+            roleSize = 1.18F;
+        }
+        particle.sizeWorld = (0.0065F + 0.0065F * particle.orbitRadius / 0.35F) *
+                             roleSize * std::sqrt(orbSizeScale_);
     }
 }
 
@@ -323,26 +407,68 @@ void ParticleWorld::updateLaunched(float dt) {
     }
     if (ball_.ageSec >= ball_.flightDurationSec) {
         const cv::Vec3f burstCenter = ball_.center;
-        explodeBall(burstCenter, ball_.velocity * 0.32F, 1.0F, 1.0F);
+        explodeBall(burstCenter, ball_.velocity * 0.32F, 1.0F, 1.0F,
+                    normalizedOr(ball_.velocity, pendingLaunchDirection_), 0.68F);
         spawnShockwave(burstCenter, 1.15F);
     }
 }
 
 void ParticleWorld::explodeBall(const cv::Vec3f& center, const cv::Vec3f& inheritedVelocity,
-                                float speedScale, float particleSizeScale) {
+                                float speedScale, float particleSizeScale,
+                                const cv::Vec3f& preferredDirection,
+                                float directionalStrength) {
+    const cv::Vec3f preferred = normalizedOr(preferredDirection, {1.0F, 0.0F, 0.0F});
+    cv::Vec3f side = normalizedOr(crossProduct(preferred, {0.0F, 1.0F, 0.0F}),
+                                  {0.0F, 1.0F, 0.0F});
     for (int index : ball_.members) {
         Particle& particle = particles_[static_cast<std::size_t>(index)];
-        cv::Vec3f radial = normalizedOr(particle.position - center, randomUnitVector());
-        const cv::Vec3f jitter = randomUnitVector() * 0.38F;
-        radial = normalizedOr(radial + jitter, radial);
-        const float speed = (0.85F + random01() * 1.85F) * speedScale;
-        particle.velocity = inheritedVelocity + radial * speed;
+        const cv::Vec3f radial = normalizedOr(particle.position - center, randomUnitVector());
+        const cv::Vec3f random = randomUnitVector();
+        const float family = random01();
+        cv::Vec3f direction = radial;
+        float speed = 1.0F;
+        float lifetime = 2.6F;
+        if (family < 0.15F) {
+            // Small, fast embers carry the release direction.
+            direction = normalizedOr(preferred + random * 0.24F + radial * 0.12F, preferred);
+            speed = (1.45F + random01() * 1.25F) * speedScale;
+            particle.visualRole = ParticleVisualRole::Ember;
+            particle.baseBrightness = 0.72F + random01() * 0.16F;
+            particle.sizeWorld = (0.006F + random01() * 0.004F) * particleSizeScale;
+            lifetime = 1.6F + random01() * 0.9F;
+        } else if (family < 0.48F) {
+            // Slow ink mist supplies volume and does not form a starburst.
+            direction = normalizedOr(radial * 0.72F + random * 0.72F - preferred * 0.16F,
+                                     radial);
+            speed = (0.34F + random01() * 0.62F) * speedScale;
+            particle.visualRole = ParticleVisualRole::InkPlume;
+            particle.baseBrightness = 0.20F + random01() * 0.18F;
+            particle.sizeWorld = (0.012F + random01() * 0.009F) * particleSizeScale;
+            lifetime = 3.0F + random01() * 1.5F;
+        } else {
+            // Directional wings use curved, tangential bands instead of a
+            // uniform radial fan. Sign follows the particle's side of the axis.
+            const float sign = radial.dot(side) >= 0.0F ? 1.0F : -1.0F;
+            const float crossGain = 0.62F + random01() * 0.32F;
+            direction = normalizedOr(preferred * (0.42F + 0.38F * directionalStrength) +
+                                         side * (sign * crossGain) + radial * 0.24F,
+                                     preferred);
+            speed = (0.74F + random01() * 1.10F) * speedScale;
+            particle.visualRole = family < 0.76F
+                                      ? ParticleVisualRole::EnergyRibbon
+                                      : ParticleVisualRole::EnergyShell;
+            particle.baseBrightness = 0.48F + random01() * 0.22F;
+            particle.sizeWorld = (0.007F + random01() * 0.006F) * particleSizeScale;
+            lifetime = 2.2F + random01() * 1.4F;
+        }
+        particle.velocity = inheritedVelocity +
+                            direction * speed * (0.86F + 0.14F * directionalStrength);
         particle.state = ParticleState::Exploding;
         particle.groupId = 0;
         particle.ageSec = 0.0F;
-        particle.lifetimeSec = 2.2F + random01() * 1.8F;
-        particle.brightness = 0.90F + random01() * 0.10F;
-        particle.sizeWorld = (0.010F + random01() * 0.010F) * particleSizeScale;
+        particle.lifetimeSec = lifetime;
+        particle.brightness = particle.baseBrightness;
+        particle.ribbonPhase = random01() * kTwoPi;
         particle.hasSavedVelocity = false;
         particle.locallyActive = false;
     }
@@ -361,9 +487,17 @@ void ParticleWorld::updateExploding(Particle& particle, float dt) {
     const float drag = 0.42F;
     particle.velocity *= std::max(0.0F, 1.0F - drag * dt);
     particle.velocity[1] -= 0.10F * dt;
+    if (particle.visualRole == ParticleVisualRole::InkPlume ||
+        particle.visualRole == ParticleVisualRole::EnergyAura) {
+        const float curl = particle.ageSec * 2.15F + particle.ribbonPhase;
+        particle.velocity[0] += std::sin(curl) * 0.10F * dt;
+        particle.velocity[2] += std::cos(curl * 0.83F) * 0.08F * dt;
+    }
     particle.position += particle.velocity * dt;
     const float remaining = particle.lifetimeSec - particle.ageSec;
-    particle.brightness = std::clamp(remaining / 0.9F, 0.0F, 1.0F);
+    const float fadeWindow = std::max(0.55F, particle.lifetimeSec * 0.58F);
+    particle.brightness = particle.baseBrightness *
+                          std::clamp(remaining / fadeWindow, 0.0F, 1.0F);
 }
 
 void ParticleWorld::updateAmbient(Particle& particle, float dt) {
@@ -457,44 +591,34 @@ void ParticleWorld::advance(double realDeltaSeconds) {
 }
 
 void ParticleWorld::beginLocalDrag(const std::vector<int>& members) {
-    for (int index : members) {
-        if (index < 0 || index >= activeCount_) {
-            continue;
-        }
-        Particle& particle = particles_[static_cast<std::size_t>(index)];
-        particle.savedVelocity = particle.velocity;
-        particle.hasSavedVelocity = true;
-        particle.locallyActive = false;
-    }
+    beginLocalFluidGrab(members, {}, members.empty()
+                                         ? cv::Vec3f{}
+                                         : particles_[static_cast<std::size_t>(members.front())].position);
+}
+
+void ParticleWorld::beginLocalFluidGrab(const std::vector<int>& coreMembers,
+                                        const std::vector<int>& auraMembers,
+                                        const cv::Vec3f& anchorWorld) {
+    localField_.begin(particles_, activeCount_, coreMembers, auraMembers, anchorWorld);
 }
 
 void ParticleWorld::dragLocalGroup(const std::vector<int>& members,
                                    const std::vector<cv::Vec3f>& offsets,
                                    const cv::Vec3f& newAnchor, float dt) {
-    const std::size_t count = std::min(members.size(), offsets.size());
-    const float safeDt = std::max(dt, 1.0F / 120.0F);
-    for (std::size_t i = 0; i < count; ++i) {
-        const int index = members[i];
-        if (index < 0 || index >= activeCount_) {
-            continue;
-        }
-        Particle& particle = particles_[static_cast<std::size_t>(index)];
-        const cv::Vec3f previous = particle.position;
-        particle.position = newAnchor + offsets[i];
-        particle.velocity = (particle.position - previous) * (1.0F / safeDt);
-        particle.locallyActive = false;
-    }
+    (void)members;
+    (void)offsets;
+    localField_.drag(particles_, newAnchor, dt);
 }
 
 void ParticleWorld::parkLocalGroup(const std::vector<int>& members) {
+    if (localField_.active()) {
+        localField_.release(particles_, {}, 1.0F);
+    }
     for (int index : members) {
         if (index < 0 || index >= activeCount_) {
             continue;
         }
         Particle& particle = particles_[static_cast<std::size_t>(index)];
-        if (particle.hasSavedVelocity) {
-            particle.velocity = particle.savedVelocity;
-        }
         particle.hasSavedVelocity = false;
         particle.locallyActive = false;
     }
@@ -502,19 +626,27 @@ void ParticleWorld::parkLocalGroup(const std::vector<int>& members) {
 
 void ParticleWorld::throwLocalGroup(const std::vector<int>& members,
                                     const cv::Vec3f& velocity) {
+    if (localField_.active()) {
+        localField_.release(particles_, velocity, 1.0F);
+    }
     for (int index : members) {
         if (index < 0 || index >= activeCount_) {
             continue;
         }
         Particle& particle = particles_[static_cast<std::size_t>(index)];
         particle.state = ParticleState::Exploding;
-        particle.velocity = velocity;
-        particle.savedVelocity = velocity;
+        if (!localField_.active() && length(particle.velocity) < 0.1F) {
+            particle.velocity = velocity;
+        }
+        particle.savedVelocity = {};
         particle.hasSavedVelocity = false;
         particle.locallyActive = true;
         particle.ageSec = std::min(particle.ageSec, 0.4F);
         particle.lifetimeSec = std::max(particle.lifetimeSec, 2.8F);
-        particle.brightness = 0.95F;
+        particle.baseBrightness = particle.visualRole == ParticleVisualRole::EnergyCore
+                                      ? 0.88F
+                                      : 0.62F;
+        particle.brightness = particle.baseBrightness;
     }
 }
 

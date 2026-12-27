@@ -40,6 +40,11 @@ QSettings visualSettings() {
                      QString::fromLatin1(kSettingsApplication));
 }
 
+bool loadFullscreenPreference() {
+    QSettings settings = visualSettings();
+    return settings.value(QStringLiteral("display/fullscreen"), true).toBool();
+}
+
 particles::VisualTuning loadVisualTuning() {
     particles::VisualTuning tuning;
     QSettings settings = visualSettings();
@@ -64,6 +69,24 @@ particles::VisualTuning loadVisualTuning() {
         0.20F, 1.50F);
     tuning.occlusionEnabled =
         settings.value(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled).toBool();
+    settings.endGroup();
+    tuning.videoEnhancementEnabled = settings.value(
+        QStringLiteral("video/enhancementEnabled"), tuning.videoEnhancementEnabled).toBool();
+    tuning.videoEnhancementStrength = std::clamp(
+        settings.value(QStringLiteral("video/enhancementStrength"),
+                       tuning.videoEnhancementStrength).toFloat(),
+        0.0F, 1.50F);
+    tuning.cinematicStrength = std::clamp(
+        settings.value(QStringLiteral("video/cinematicStrength"),
+                       tuning.cinematicStrength).toFloat(),
+        0.0F, 1.20F);
+    tuning.immersivePresentation = settings.value(
+        QStringLiteral("display/immersivePresentation"),
+        tuning.immersivePresentation).toBool();
+    tuning.rendererBackend = static_cast<particles::RendererBackendChoice>(std::clamp(
+        settings.value(QStringLiteral("renderer/backend"),
+                       static_cast<int>(tuning.rendererBackend)).toInt(),
+        0, 2));
     return tuning;
 }
 
@@ -101,6 +124,14 @@ public:
         update();
     }
 
+    void setImmersive(bool immersive) {
+        if (immersive_ == immersive) {
+            return;
+        }
+        immersive_ = immersive;
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
@@ -108,7 +139,9 @@ protected:
         painter.setRenderHint(QPainter::TextAntialiasing, true);
         painter.fillRect(rect(), QColor(4, 8, 15));
 
-        const QRect available = rect().adjusted(14, 14, -14, -14);
+        const int frameMargin = immersive_ ? 0 : 14;
+        const QRect available = rect().adjusted(frameMargin, frameMargin,
+                                                -frameMargin, -frameMargin);
         if (image_.isNull()) {
             painter.setPen(QColor(122, 151, 183));
             QFont waitFont(QStringLiteral("Microsoft YaHei UI"));
@@ -124,17 +157,21 @@ protected:
                            available.top() + (available.height() - targetSize.height()) / 2,
                            targetSize.width(), targetSize.height());
         QPainterPath clip;
-        clip.addRoundedRect(QRectF(target), 22.0, 22.0);
+        const qreal cornerRadius = immersive_ ? 0.0 : 22.0;
+        clip.addRoundedRect(QRectF(target), cornerRadius, cornerRadius);
         painter.save();
         painter.setClipPath(clip);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         painter.drawImage(target, image_);
         painter.restore();
 
-        painter.setPen(QPen(QColor(84, 188, 203, 80), 1.0));
-        painter.drawRoundedRect(QRectF(target).adjusted(0.5, 0.5, -0.5, -0.5), 22.0, 22.0);
+        if (!immersive_) {
+            painter.setPen(QPen(QColor(84, 188, 203, 80), 1.0));
+            painter.drawRoundedRect(QRectF(target).adjusted(0.5, 0.5, -0.5, -0.5),
+                                    cornerRadius, cornerRadius);
+        }
 
-        if (!headline_.isEmpty()) {
+        if (!immersive_ && !headline_.isEmpty()) {
             const int margin = std::clamp(target.width() / 64, 12, 20);
             const int cardWidth = std::min(target.width() - margin * 2,
                                            std::max(330, static_cast<int>(target.width() * 0.66)));
@@ -204,6 +241,7 @@ private:
     std::function<void(double, double)> firstPaintCallback_;
     QString headline_;
     QString detail_;
+    bool immersive_ = false;
 };
 
 MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* parent)
@@ -262,6 +300,14 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     const particles::VisualTuning tuning = loadVisualTuning();
     panel_->setVisualTuning(tuning);
     worker_->setVisualTuning(tuning);
+    immersiveActive_ = tuning.immersivePresentation;
+    applyPresentationState();
+    if (autoExitDuration_ <= 0.0 && loadFullscreenPreference()) {
+        // show() is called by main after construction; enter borderless full
+        // screen on the next event turn so the first displayed frame is already
+        // laid out at the final size.
+        QTimer::singleShot(0, this, [this]() { showFullScreen(); });
+    }
     settingsSaveTimer_ = new QTimer(this);
     settingsSaveTimer_->setSingleShot(true);
     settingsSaveTimer_->setInterval(280);
@@ -283,6 +329,11 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     connect(panel_, &ControlPanel::visualTuningChanged, this,
             [this](const particles::VisualTuning& changed) {
                 worker_->setVisualTuning(changed);
+                if (immersiveActive_ != changed.immersivePresentation) {
+                    immersiveActive_ = changed.immersivePresentation;
+                    chromeVisible_ = false;
+                    applyPresentationState();
+                }
                 // Apply immediately, but coalesce slider drags into one disk
                 // write so the UI thread does not hitch on every tick.
                 settingsSaveTimer_->start();
@@ -314,6 +365,12 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
             &ControlPanel::setCameraState, Qt::QueuedConnection);
     connect(worker_, &VisionWorker::screenshotStateChanged, panel_,
             &ControlPanel::setScreenshotState, Qt::QueuedConnection);
+    connect(worker_, &VisionWorker::roleSwapStateChanged, this,
+            [this](bool accepted, bool swapped, const QString& message) {
+                Q_UNUSED(accepted);
+                Q_UNUSED(swapped);
+                statusLabel_->setText(message);
+            }, Qt::QueuedConnection);
     connect(worker_, &VisionWorker::calibrationStatusChanged, panel_,
             &ControlPanel::setCalibrationStatus, Qt::QueuedConnection);
     connect(worker_, &VisionWorker::calibrationProfileChanged, panel_,
@@ -342,6 +399,32 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) const {
     settings.setValue(QStringLiteral("bloomStrength"), tuning.bloomStrength);
     settings.setValue(QStringLiteral("trailStrength"), tuning.trailStrength);
     settings.setValue(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled);
+    settings.endGroup();
+    settings.setValue(QStringLiteral("video/enhancementEnabled"),
+                      tuning.videoEnhancementEnabled);
+    settings.setValue(QStringLiteral("video/enhancementStrength"),
+                      tuning.videoEnhancementStrength);
+    settings.setValue(QStringLiteral("video/cinematicStrength"), tuning.cinematicStrength);
+    settings.setValue(QStringLiteral("display/immersivePresentation"),
+                      tuning.immersivePresentation);
+    settings.setValue(QStringLiteral("renderer/backend"),
+                      static_cast<int>(tuning.rendererBackend));
+}
+
+void MainWindow::saveFullscreenPreference(bool fullscreen) const {
+    QSettings settings = visualSettings();
+    settings.setValue(QStringLiteral("display/fullscreen"), fullscreen);
+}
+
+void MainWindow::applyPresentationState() {
+    const bool showPanel = !immersiveActive_ || chromeVisible_;
+    if (panelScroll_ != nullptr) {
+        panelScroll_->setVisible(showPanel);
+    }
+    statusBar()->setVisible(showPanel || diagnosticsVisible_);
+    if (canvas_ != nullptr) {
+        canvas_->setImmersive(immersiveActive_ && !diagnosticsVisible_);
+    }
 }
 
 void MainWindow::showOperationGuide() {
@@ -470,27 +553,39 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_F11 && !event->isAutoRepeat()) {
         if (isFullScreen()) {
             showNormal();
+            saveFullscreenPreference(false);
         } else {
             showFullScreen();
+            saveFullscreenPreference(true);
         }
         event->accept();
         return;
     }
     if (event->key() == Qt::Key_Escape && isFullScreen()) {
         showNormal();
+        saveFullscreenPreference(false);
         event->accept();
         return;
     }
     if (event->key() == Qt::Key_H && !event->isAutoRepeat() && panelScroll_ != nullptr) {
-        panelScroll_->setVisible(!panelScroll_->isVisible());
+        chromeVisible_ = !chromeVisible_;
+        applyPresentationState();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_D && worker_ != nullptr && !event->isAutoRepeat()) {
+        diagnosticsVisible_ = !diagnosticsVisible_;
+        worker_->setDiagnosticsVisible(diagnosticsVisible_);
+        applyPresentationState();
+        statusLabel_->setText(diagnosticsVisible_
+                                  ? QStringLiteral("诊断层已开启：显示骨架、跟踪框与实时性能")
+                                  : QStringLiteral("诊断层已关闭：恢复 Clean 沉浸画面"));
         event->accept();
         return;
     }
     if (event->key() == Qt::Key_S && worker_ != nullptr && !event->isAutoRepeat()) {
-        const bool swapped = worker_->toggleRoleSwap();
-        statusLabel_->setText(swapped
-                                  ? QStringLiteral("已交换左右手职责：画面左侧负责聚集，右侧负责时间控制")
-                                  : QStringLiteral("已恢复标准职责：画面右侧负责聚集，左侧负责时间控制"));
+        worker_->toggleRoleSwap();
+        statusLabel_->setText(QStringLiteral("已提交职责切换请求，等待手势引擎确认…"));
         event->accept();
         return;
     }

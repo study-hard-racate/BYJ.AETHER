@@ -26,6 +26,18 @@ enum class GatherRelease : std::uint8_t {
     Dissipate,
 };
 
+enum class ParticleVisualRole : std::uint8_t {
+    InkSmoke,
+    StarDust,
+    WarmMote,
+    EnergyCore,
+    EnergyShell,
+    EnergyRibbon,
+    EnergyAura,
+    InkPlume,
+    Ember,
+};
+
 struct Particle {
     cv::Vec3f position{};
     cv::Vec3f velocity{};
@@ -34,7 +46,9 @@ struct Particle {
     cv::Vec3f launchOffset{};
 
     ParticleState state = ParticleState::Ambient;
+    ParticleVisualRole visualRole = ParticleVisualRole::InkSmoke;
     int groupId = 0;
+    std::uint32_t generation = 0;
     float ageSec = 0.0F;
     float lifetimeSec = 0.0F;
     float brightness = 0.6F;
@@ -52,6 +66,7 @@ struct Particle {
     float orbitAngularSpeed = 1.0F;
     float orbitElevation = 0.0F;
     float twinklePhase = 0.0F;
+    float ribbonPhase = 0.0F;
     bool hasSavedVelocity = false;
     bool locallyActive = false;
 };

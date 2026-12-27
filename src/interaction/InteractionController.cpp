@@ -82,23 +82,53 @@ bool InteractionController::beginGrab(const gesture::HandSnapshot& right,
 
     anchorWorld_ = particles[static_cast<std::size_t>(anchorIndex)].position;
     selectedMembers_.clear();
-    selectedOffsets_.clear();
+    auraMembers_.clear();
+    struct Candidate {
+        int index = -1;
+        float distancePx = 0.0F;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(activeCount);
+    const float coreRadiusPx = std::clamp(right.palmWidthPx * 0.72F, 42.0F, 104.0F);
+    const float auraRadiusPx = std::clamp(std::max(coreRadiusPx * 2.45F,
+                                                   right.palmWidthPx * 1.90F),
+                                          118.0F, 270.0F);
     for (std::size_t i = 0; i < activeCount; ++i) {
         const particles::Particle& particle = particles[i];
         if (particle.state != particles::ParticleState::Exploding || particle.locallyActive) {
             continue;
         }
-        const cv::Vec3f offset = particle.position - anchorWorld_;
-        if (static_cast<int>(i) == anchorIndex || length(offset) <= selectionRadiusWorld_) {
-            selectedMembers_.push_back(static_cast<int>(i));
-            selectedOffsets_.push_back(offset);
+        const particles::ProjectedPoint projected = camera_.project(particle.position, width, height);
+        if (!projected.visible) {
+            continue;
+        }
+        const float distancePx = screenDistance(projected.screen, right.pinchPointPx);
+        if (static_cast<int>(i) == anchorIndex || distancePx <= auraRadiusPx) {
+            candidates.push_back({static_cast<int>(i), distancePx});
         }
     }
-    if (selectedMembers_.empty()) {
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& lhs, const Candidate& rhs) {
+        return lhs.distancePx < rhs.distancePx;
+    });
+    std::vector<int> coreMembers;
+    coreMembers.reserve(160);
+    auraMembers_.reserve(420);
+    for (const Candidate& candidate : candidates) {
+        if (candidate.distancePx <= coreRadiusPx || candidate.index == anchorIndex) {
+            if (coreMembers.size() < 160U) {
+                coreMembers.push_back(candidate.index);
+            }
+        } else if (auraMembers_.size() < 420U) {
+            auraMembers_.push_back(candidate.index);
+        }
+    }
+    if (coreMembers.empty()) {
         return false;
     }
+    selectedMembers_ = coreMembers;
+    selectedMembers_.insert(selectedMembers_.end(), auraMembers_.begin(), auraMembers_.end());
 
-    world_.beginLocalDrag(selectedMembers_);
+    world_.beginLocalFluidGrab(coreMembers, auraMembers_, anchorWorld_);
     anchorNormal_ = normalizedOr(camera_.originWorld() - anchorWorld_, {0.0F, 0.0F, 1.0F});
     const cv::Vec3f pointerPlane = camera_.unprojectToPlane(
         right.pinchPointPx, width, height, anchorWorld_, anchorNormal_);
@@ -106,6 +136,10 @@ bool InteractionController::beginGrab(const gesture::HandSnapshot& right,
     grabPointerPx_ = right.pinchPointPx;
     pointerHistory_.clear();
     pointerHistory_.push_back({timeSec_, right.pinchPointPx, pointerPlane});
+    const float focal = camera_.focalLength(height);
+    const particles::ProjectedPoint anchorProjection = camera_.project(anchorWorld_, width, height);
+    selectionRadiusWorld_ = auraRadiusPx * std::max(anchorProjection.depth, 0.1F) /
+                            std::max(1.0F, focal);
     mode_ = Mode::GrabHeld;
     return true;
 }
@@ -116,7 +150,7 @@ void InteractionController::updateGrab(const gesture::HandSnapshot& right, doubl
     const cv::Vec3f pointerPlane = camera_.unprojectToPlane(
         right.pinchPointPx, width, height, anchorWorld_, anchorNormal_);
     const cv::Vec3f newAnchor = pointerPlane + anchorPlaneOffset_;
-    world_.dragLocalGroup(selectedMembers_, selectedOffsets_, newAnchor, static_cast<float>(dt));
+    world_.dragLocalGroup(selectedMembers_, {}, newAnchor, static_cast<float>(dt));
     anchorWorld_ = newAnchor;
     pointerHistory_.push_back({timeSec_, right.pinchPointPx, pointerPlane});
     while (pointerHistory_.size() > 2 &&
@@ -161,7 +195,7 @@ void InteractionController::finishGrab(const gesture::HandSnapshot& right) {
         world_.parkLocalGroup(selectedMembers_);
     }
     selectedMembers_.clear();
-    selectedOffsets_.clear();
+    auraMembers_.clear();
     pointerHistory_.clear();
     mode_ = Mode::None;
 }

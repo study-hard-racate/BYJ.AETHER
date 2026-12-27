@@ -2,6 +2,7 @@
 
 #include "gesture/GestureTypes.h"
 #include "particles/Camera3D.h"
+#include "particles/LocalGrabField.h"
 #include "particles/ParticleTypes.h"
 
 #include <opencv2/core.hpp>
@@ -36,6 +37,9 @@ public:
     void stepFixed(float dt = 1.0F / 60.0F);
 
     void beginLocalDrag(const std::vector<int>& members);
+    void beginLocalFluidGrab(const std::vector<int>& coreMembers,
+                             const std::vector<int>& auraMembers,
+                             const cv::Vec3f& anchorWorld);
     void dragLocalGroup(const std::vector<int>& members,
                         const std::vector<cv::Vec3f>& offsets,
                         const cv::Vec3f& newAnchor, float dt);
@@ -43,6 +47,7 @@ public:
     void throwLocalGroup(const std::vector<int>& members, const cv::Vec3f& velocity);
     void updateLocalSelection(float dt);
     int locallyActiveCount() const;
+    LocalGrabField::Snapshot localGrabSnapshot() const { return localField_.snapshot(); }
 
     const std::vector<Particle>& particles() const { return particles_; }
     const std::vector<Shockwave>& shockwaves() const { return shockwaves_; }
@@ -62,7 +67,9 @@ private:
     void updateLaunched(float dt);
     void updateExploding(Particle& particle, float dt);
     void explodeBall(const cv::Vec3f& center, const cv::Vec3f& inheritedVelocity,
-                     float speedScale, float particleSizeScale);
+                     float speedScale, float particleSizeScale,
+                     const cv::Vec3f& preferredDirection = {1.0F, 0.0F, 0.0F},
+                     float directionalStrength = 0.55F);
     void spawnShockwave(const cv::Vec3f& center, float strength);
 
     Camera3D camera_;
@@ -80,10 +87,13 @@ private:
     double accumulator_ = 0.0;
     float fixedStep_ = 1.0F / 60.0F;
     int nextGroupId_ = 0;
+    std::uint32_t nextGeneration_ = 0;
+    LocalGrabField localField_;
     bool frozen_ = false;
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};
     cv::Vec3f pendingLaunchDirection_{1.0F, 0.0F, 0.0F};
+    cv::Vec3f pendingReleaseDirection_{0.84F, 0.25F, 0.18F};
     float pendingLaunchStrength_ = 1.0F;
 };
 

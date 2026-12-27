@@ -2,16 +2,20 @@
 
 #include "app/AsyncImageWriter.h"
 #include "app/CalibrationStore.h"
+#include "app/ScreenshotSession.h"
 #include "gesture/GestureCalibration.h"
 #include "gesture/GestureEngine.h"
 #include "interaction/InteractionController.h"
 #include "particles/Camera3D.h"
+#include "particles/D3D11Renderer.h"
 #include "particles/ParticleWorld.h"
 #include "particles/SoftwareRenderer.h"
 #include "vision/CameraCapture.h"
 #include "vision/LatestFrameGrabber.h"
+#include "vision/MaskRefiner.h"
 #include "vision/OverlayRenderer.h"
 #include "vision/PersonSegmenter.h"
+#include "vision/VideoEnhancer.h"
 #include "vision/VisionEngine.h"
 
 #include <QCoreApplication>
@@ -139,7 +143,10 @@ QString captureHint(const gesture::CaptureStatus& status) {
 }  // namespace
 
 VisionWorker::VisionWorker(Config config, QObject* parent)
-    : QThread(parent), config_(std::move(config)), swapRoles_(config_.swapRoles) {}
+    : QThread(parent),
+      config_(std::move(config)),
+      swapRoles_(config_.swapRoles),
+      appliedSwapRoles_(config_.swapRoles) {}
 
 void VisionWorker::requestStop() {
     stopRequested_.store(true, std::memory_order_relaxed);
@@ -151,7 +158,10 @@ void VisionWorker::requestCameraRetry() {
 }
 
 void VisionWorker::setScreenshotEnabled(bool enabled) {
+    const double changedAtSec =
+        std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
     screenshotSavingRequested_.store(enabled, std::memory_order_release);
+    screenshotChangeAtSec_.store(changedAtSec, std::memory_order_relaxed);
     screenshotRevision_.fetch_add(1U, std::memory_order_release);
 }
 
@@ -190,12 +200,13 @@ void VisionWorker::recordDisplayPainted(int appLatencyMs) {
 
 bool VisionWorker::toggleRoleSwap() {
     const bool swapped = !swapRoles_.load(std::memory_order_relaxed);
-    swapRoles_.store(swapped, std::memory_order_relaxed);
+    swapRoles_.store(swapped, std::memory_order_release);
+    roleSwapCommand_.store(swapped ? 2 : 1, std::memory_order_release);
     return swapped;
 }
 
 bool VisionWorker::roleSwapEnabled() const {
-    return swapRoles_.load(std::memory_order_relaxed);
+    return appliedSwapRoles_.load(std::memory_order_acquire);
 }
 
 void VisionWorker::nudgeCamera(float deltaYawRad, float deltaPitchRad) {
@@ -223,6 +234,16 @@ void VisionWorker::setVisualTuning(const particles::VisualTuning& tuning) {
     tuningTrail_.store(std::clamp(tuning.trailStrength, 0.0F, 1.80F),
                        std::memory_order_relaxed);
     tuningOcclusion_.store(tuning.occlusionEnabled, std::memory_order_relaxed);
+    tuningVideoEnhancement_.store(tuning.videoEnhancementEnabled,
+                                  std::memory_order_relaxed);
+    tuningVideoEnhancementStrength_.store(
+        std::clamp(tuning.videoEnhancementStrength, 0.0F, 1.50F),
+        std::memory_order_relaxed);
+    tuningCinematic_.store(std::clamp(tuning.cinematicStrength, 0.0F, 1.20F),
+                           std::memory_order_relaxed);
+    tuningImmersive_.store(tuning.immersivePresentation, std::memory_order_relaxed);
+    tuningRendererBackend_.store(static_cast<int>(tuning.rendererBackend),
+                                 std::memory_order_relaxed);
     tuningRevision_.fetch_add(1U, std::memory_order_release);
 }
 
@@ -235,7 +256,24 @@ particles::VisualTuning VisionWorker::visualTuning() const {
     tuning.bloomStrength = tuningBloom_.load(std::memory_order_relaxed);
     tuning.trailStrength = tuningTrail_.load(std::memory_order_relaxed);
     tuning.occlusionEnabled = tuningOcclusion_.load(std::memory_order_relaxed);
+    tuning.videoEnhancementEnabled = tuningVideoEnhancement_.load(std::memory_order_relaxed);
+    tuning.videoEnhancementStrength =
+        tuningVideoEnhancementStrength_.load(std::memory_order_relaxed);
+    tuning.cinematicStrength = tuningCinematic_.load(std::memory_order_relaxed);
+    tuning.immersivePresentation = tuningImmersive_.load(std::memory_order_relaxed);
+    tuning.rendererBackend = static_cast<particles::RendererBackendChoice>(
+        std::clamp(tuningRendererBackend_.load(std::memory_order_relaxed),
+                   static_cast<int>(particles::RendererBackendChoice::Auto),
+                   static_cast<int>(particles::RendererBackendChoice::Cpu)));
     return tuning;
+}
+
+void VisionWorker::setDiagnosticsVisible(bool visible) {
+    diagnosticsVisible_.store(visible, std::memory_order_relaxed);
+}
+
+bool VisionWorker::diagnosticsVisible() const {
+    return diagnosticsVisible_.load(std::memory_order_relaxed);
 }
 
 void VisionWorker::requestCalibrationCapture(gesture::HandPosture posture) {
@@ -285,6 +323,8 @@ void VisionWorker::run() {
         appendRunLog(config_.outputDir, QStringLiteral("models loaded"));
 
         PersonSegmenter personSegmenter;
+        vision::MaskRefiner maskRefiner;
+        vision::VideoEnhancer videoEnhancer;
         const std::string selfiePath =
             (modelDir / "selfie_segmentation_landscape.onnx").string();
         if (personSegmenter.load(selfiePath)) {
@@ -299,6 +339,8 @@ void VisionWorker::run() {
         std::error_code mkdirError;
         std::filesystem::create_directories(outputDir, mkdirError);
         AsyncImageWriter artifactWriter((outputDir / "latest_ui.jpg").string());
+        ScreenshotSession screenshotSession;
+        double lastArtifactTime = -10.0;
         unsigned int appliedScreenshotRevision = 0;
         const auto applyScreenshotCommand = [&]() {
             const unsigned int revision =
@@ -307,13 +349,26 @@ void VisionWorker::run() {
                 return;
             }
             appliedScreenshotRevision = revision;
+            const bool enabled = screenshotSavingRequested_.load(std::memory_order_acquire);
+            const double eligibleFromSec =
+                screenshotChangeAtSec_.load(std::memory_order_relaxed);
             const QString directory = QString::fromStdString(outputDir.string());
-            if (screenshotSavingRequested_.load(std::memory_order_acquire)) {
+            if (enabled) {
+                // A revision jump can represent off->on merged before this
+                // thread observed the off state. Drain any old-session encode
+                // and start a fresh interval every time.
+                if (artifactWriter.accepting()) {
+                    activeStageCode_.store(14, std::memory_order_relaxed);
+                    artifactWriter.disableAndDrain();
+                }
+                screenshotSession.begin(eligibleFromSec);
+                lastArtifactTime = -10.0;
                 artifactWriter.enable();
                 emit screenshotStateChanged(
                     true, QStringLiteral("本次运行截图保存：已开启 · 目录 %1").arg(directory));
                 appendRunLog(config_.outputDir, QStringLiteral("screenshot saving enabled"));
             } else {
+                screenshotSession.end();
                 activeStageCode_.store(14, std::memory_order_relaxed);
                 artifactWriter.disableAndDrain();
                 emit screenshotStateChanged(
@@ -435,16 +490,13 @@ void VisionWorker::run() {
 
         double smoothedFps = cameraInfo.actualFps > 0.0 ? cameraInfo.actualFps : 30.0;
         double previousFrameTime = 0.0;
-        double lastArtifactTime = -10.0;
         int frames = 0;
         int framesWithHands = 0;
         int failedReads = 0;
         cv::Mat frame;
         cv::Mat rgb;
-        cv::Mat bestAnnotated;
         cv::Mat cachedPersonMask;
         double lastPersonMaskMs = 0.0;
-        int bestHandCount = -1;
         particles::VisualTuning currentTuning = visualTuning();
         gesture::GestureConfig calibrationBaseline;
         calibrationBaseline.flingSensitivity = currentTuning.flingSensitivity;
@@ -471,17 +523,59 @@ void VisionWorker::run() {
         }
 
         gesture::GestureEngine gestureEngine(activeGestureConfig);
+        bool appliedRolesSwapped = appliedSwapRoles_.load(std::memory_order_acquire);
+        gestureEngine.setRolesSwapped(appliedRolesSwapped);
         particles::ParticleWorld particleWorld(8000);
         particleWorld.setDensityScale(currentTuning.densityScale);
         particleWorld.setOrbSizeScale(currentTuning.orbSizeScale);
         particleWorld.setFlingSensitivity(currentTuning.flingSensitivity);
         particles::SoftwareRenderer particleRenderer;
+        particles::D3D11Renderer gpuRenderer;
+        bool gpuAttempted = false;
+        bool gpuReady = false;
+        int appliedRendererChoice = -1;
+        int activeRendererBackend = 0;  // 0 CPU, 1 D3D11
         particles::Camera3D camera;
         particleWorld.setCamera(camera);
         interaction::InteractionController interaction(camera, particleWorld);
         interaction.setFlingSensitivity(currentTuning.flingSensitivity);
+        const auto configureRendererBackend = [&]() {
+            const int choice = static_cast<int>(currentTuning.rendererBackend);
+            if (choice != appliedRendererChoice) {
+                gpuRenderer.shutdown();
+                gpuAttempted = false;
+                gpuReady = false;
+                activeRendererBackend = 0;
+                appliedRendererChoice = choice;
+            }
+            if (choice == static_cast<int>(particles::RendererBackendChoice::Cpu)) {
+                if (gpuReady) gpuRenderer.shutdown();
+                gpuReady = false;
+                activeRendererBackend = 0;
+                return;
+            }
+            if (gpuAttempted) return;
+            gpuAttempted = true;
+            std::string error;
+            gpuReady = gpuRenderer.initialize(&error);
+            if (gpuReady) {
+                activeRendererBackend = 1;
+                const QString message = QStringLiteral("已启用 D3D11 GPU 渲染：%1")
+                                            .arg(QString::fromStdString(gpuRenderer.adapterName()));
+                appendRunLog(config_.outputDir, message);
+                emit statusMessage(message);
+            } else {
+                activeRendererBackend = 0;
+                const QString message = QStringLiteral("GPU 不可用，已自动回退 CPU 软件渲染：%1")
+                                            .arg(QString::fromStdString(error));
+                appendRunLog(config_.outputDir, message);
+                emit statusMessage(message);
+            }
+        };
+        configureRendererBackend();
         unsigned int lastTuningRevision = tuningRevision_.load(std::memory_order_acquire);
         bool previousOcclusionEnabled = currentTuning.occlusionEnabled;
+        bool previousVideoEnhancementEnabled = currentTuning.videoEnhancementEnabled;
         bool lastCaptureAccepted = false;
         int lastCaptureRejected = -1;
         int lastCapturePercent = -1;
@@ -530,6 +624,9 @@ void VisionWorker::run() {
         gesture::HandPosture lastLeftConfirmed = gesture::HandPosture::Unknown;
         gesture::HandPosture lastRightConfirmed = gesture::HandPosture::Unknown;
         const auto start = Clock::now();
+        if (screenshotSession.enabled()) {
+            lastArtifactTime = -10.0;
+        }
         double perfVisionMs = 0.0;
         double perfSegmentationMs = 0.0;
         double perfRenderMs = 0.0;
@@ -605,6 +702,7 @@ void VisionWorker::run() {
         };
 
         bool cameraDisconnected = false;
+        double firstCapturedAtSec = -1.0;
         while (!stopRequested_.load(std::memory_order_relaxed)) {
             applyScreenshotCommand();
             activeStageCode_.store(4, std::memory_order_relaxed);
@@ -633,6 +731,13 @@ void VisionWorker::run() {
                 continue;
             }
             failedReads = 0;
+            // Apply toggles after the frame has a capture timestamp but before
+            // that frame can become a screenshot candidate.
+            applyScreenshotCommand();
+            if (firstCapturedAtSec < 0.0) {
+                firstCapturedAtSec = capturedAtSec;
+            }
+            const double gestureTimeSec = std::max(0.0, capturedAtSec - firstCapturedAtSec);
             ++totalFrames;
             if (config_.mirror) {
                 cv::flip(frame, frame, 1);
@@ -666,12 +771,6 @@ void VisionWorker::run() {
                                 Clock::now() - frameWorkStart)
                                 .count();
             perfVisionMs += frameVisionMs;
-            const bool rolesSwapped = swapRoles_.load(std::memory_order_relaxed);
-            if (rolesSwapped) {
-                for (HandLandmarks& hand : analysis.hands) {
-                    hand.handedness = 1.0F - std::clamp(hand.handedness, 0.0F, 1.0F);
-                }
-            }
             ++frames;
             if (!analysis.hands.empty()) {
                 ++framesWithHands;
@@ -698,9 +797,36 @@ void VisionWorker::run() {
             metrics.palmDetectionRan = analysis.palmDetectionRan;
             metrics.palmsReused = analysis.palmsReused;
             metrics.trackingFallback = analysis.trackingFallback;
+            const int roleSwapCommand = roleSwapCommand_.exchange(0, std::memory_order_acq_rel);
+            if (roleSwapCommand != 0) {
+                const bool desiredSwap = roleSwapCommand == 2;
+                gesture::RoleSwapResult result = gesture::RoleSwapResult::Busy;
+                if (!calibration.capturing()) {
+                    result = gestureEngine.setRolesSwapped(desiredSwap);
+                }
+                if (result == gesture::RoleSwapResult::Busy) {
+                    swapRoles_.store(appliedRolesSwapped, std::memory_order_release);
+                    const QString message = QStringLiteral(
+                        "当前正在聚集、冻结、捏合交互或校准，暂不能切换职责；请先回到空闲状态。");
+                    emit roleSwapStateChanged(false, appliedRolesSwapped, message);
+                    emit statusMessage(message);
+                    appendRunLog(config_.outputDir, QStringLiteral("role swap rejected while busy"));
+                } else {
+                    appliedRolesSwapped = desiredSwap;
+                    appliedSwapRoles_.store(appliedRolesSwapped, std::memory_order_release);
+                    const QString message = appliedRolesSwapped
+                                                ? QStringLiteral("已切换职责：画面左侧负责聚集，右侧负责张掌冻结；请重新中性解锁。")
+                                                : QStringLiteral("已恢复标准职责：画面右侧负责聚集，左侧负责张掌冻结；请重新中性解锁。");
+                    emit roleSwapStateChanged(true, appliedRolesSwapped, message);
+                    emit statusMessage(message);
+                    appendRunLog(config_.outputDir,
+                                 appliedRolesSwapped ? QStringLiteral("roles swapped: left gathers")
+                                                     : QStringLiteral("roles restored: right gathers"));
+                }
+            }
             failureStage = QStringLiteral("gesture state update");
             const gesture::GestureSnapshot gestureState =
-                gestureEngine.update(elapsed, analysis.hands);
+                gestureEngine.update(gestureTimeSec, analysis.hands);
             for (const gesture::GestureEvent& event : gestureState.events) {
                 if (event.type == gesture::GestureEventType::RightGatherStarted) {
                     telemetry_.recordGestureConfirmation(static_cast<int>(
@@ -734,7 +860,7 @@ void VisionWorker::run() {
                         : calibrationCommand == 2 ? gesture::HandPosture::Open
                                                   : gesture::HandPosture::Pinch;
                 const gesture::CaptureStatus started =
-                    calibration.startCapture(target, elapsed);
+                    calibration.startCapture(target, gestureTimeSec);
                 lastCaptureAccepted = false;
                 lastCaptureRejected = -1;
                 lastCapturePercent = -1;
@@ -767,6 +893,7 @@ void VisionWorker::run() {
                         activeGestureConfig = result.config;
                         activeGestureConfig.flingSensitivity = currentTuning.flingSensitivity;
                         gestureEngine = gesture::GestureEngine(activeGestureConfig);
+                        gestureEngine.setRolesSwapped(appliedRolesSwapped);
                         personalProfile = true;
                         emit calibrationProfileChanged(thresholdSummary(result.thresholds), true);
                         emitCalibrationStatus(
@@ -784,6 +911,7 @@ void VisionWorker::run() {
                 activeGestureConfig = calibrationBaseline;
                 activeGestureConfig.flingSensitivity = currentTuning.flingSensitivity;
                 gestureEngine = gesture::GestureEngine(activeGestureConfig);
+                gestureEngine.setRolesSwapped(appliedRolesSwapped);
                 personalProfile = false;
                 QString clearError;
                 if (!clearCalibrationDataset(&clearError)) {
@@ -798,7 +926,7 @@ void VisionWorker::run() {
 
             if (calibration.capturing()) {
                 const gesture::CaptureStatus captureStatus =
-                    calibration.update(elapsed, gestureState);
+                    calibration.update(gestureTimeSec, gestureState);
                 const int percent = static_cast<int>(std::lround(captureStatus.progress * 100.0));
                 if (percent != lastCapturePercent ||
                     captureStatus.acceptedThisFrame != lastCaptureAccepted ||
@@ -832,6 +960,7 @@ void VisionWorker::run() {
             if (tuningRevision != lastTuningRevision) {
                 lastTuningRevision = tuningRevision;
                 currentTuning = visualTuning();
+                configureRendererBackend();
                 particleWorld.setDensityScale(currentTuning.densityScale);
                 particleWorld.setOrbSizeScale(currentTuning.orbSizeScale);
                 particleWorld.setFlingSensitivity(currentTuning.flingSensitivity);
@@ -840,10 +969,15 @@ void VisionWorker::run() {
                 activeGestureConfig.flingSensitivity = currentTuning.flingSensitivity;
                 if (currentTuning.occlusionEnabled && !previousOcclusionEnabled) {
                     personSegmenter.reset();
+                    maskRefiner.reset();
                     cachedPersonMask.release();
                     lastPersonMaskMs = 0.0;
                 }
                 previousOcclusionEnabled = currentTuning.occlusionEnabled;
+                if (currentTuning.videoEnhancementEnabled != previousVideoEnhancementEnabled) {
+                    videoEnhancer.reset();
+                    previousVideoEnhancementEnabled = currentTuning.videoEnhancementEnabled;
+                }
             }
 
             const float orbitYaw = pendingOrbitYaw_.exchange(0.0F, std::memory_order_relaxed);
@@ -865,7 +999,10 @@ void VisionWorker::run() {
             double personMaskMs = 0.0;
             bool refreshMaskMeasured = false;
             failureStage = QStringLiteral("person segmentation");
-            if (personSegmenter.ready() && currentTuning.occlusionEnabled) {
+            const bool needsMatte = currentTuning.occlusionEnabled ||
+                                    (currentTuning.videoEnhancementEnabled &&
+                                     currentTuning.cinematicStrength > 0.01F);
+            if (personSegmenter.ready() && needsMatte) {
                 const bool refreshMask = cachedPersonMask.empty() ||
                                          cachedPersonMask.size() != frame.size() ||
                                          (frames % 2) == 0;
@@ -873,7 +1010,9 @@ void VisionWorker::run() {
                     refreshMaskMeasured = true;
                     cv::Mat freshMask = personSegmenter.estimate(frame, &lastPersonMaskMs);
                     if (!freshMask.empty()) {
-                        cachedPersonMask = std::move(freshMask);
+                        cv::Mat refinedMask = maskRefiner.refine(frame, freshMask);
+                        cachedPersonMask = refinedMask.empty() ? std::move(freshMask)
+                                                                : std::move(refinedMask);
                     }
                 }
                 personMask = cachedPersonMask;
@@ -882,32 +1021,78 @@ void VisionWorker::run() {
             frameSegmentationMs = refreshMaskMeasured ? personMaskMs : 0.0;
             perfSegmentationMs += frameSegmentationMs;
             activeStageCode_.store(10, std::memory_order_relaxed);
+            failureStage = QStringLiteral("camera display grade");
+            particles::D3D11Renderer::VideoGrade gpuVideoGrade;
+            if (currentTuning.videoEnhancementEnabled) {
+                if (gpuReady && activeRendererBackend == 1) {
+                    const vision::VideoEnhancer::GradeParameters grade =
+                        videoEnhancer.analyzeForGpu(
+                            frame, personMask, static_cast<float>(frameDelta),
+                            currentTuning.videoEnhancementStrength,
+                            currentTuning.cinematicStrength);
+                    gpuVideoGrade.exposureEv = grade.exposureEv;
+                    gpuVideoGrade.whiteBalanceB = grade.whiteBalanceB;
+                    gpuVideoGrade.whiteBalanceG = grade.whiteBalanceG;
+                    gpuVideoGrade.whiteBalanceR = grade.whiteBalanceR;
+                    gpuVideoGrade.enhancementStrength = grade.enhancementStrength;
+                    gpuVideoGrade.cinematicStrength = grade.cinematicStrength;
+                } else {
+                    videoEnhancer.process(frame, personMask, static_cast<float>(frameDelta),
+                                          currentTuning.videoEnhancementStrength,
+                                          currentTuning.cinematicStrength);
+                }
+            }
             failureStage = QStringLiteral("particle render");
             const auto renderStart = Clock::now();
-            particleRenderer.render(frame, particleWorld, currentTuning, personMask);
+            bool rendered = false;
+            if (gpuReady && activeRendererBackend == 1) {
+                rendered = gpuRenderer.render(frame, particleWorld, currentTuning, personMask,
+                                              gpuVideoGrade);
+                if (!rendered) {
+                    gpuRenderer.shutdown();
+                    gpuReady = false;
+                    activeRendererBackend = 0;
+                    const QString message = QStringLiteral(
+                        "D3D11 渲染中断，已在本帧自动回退 CPU。");
+                    appendRunLog(config_.outputDir, message);
+                    emit statusMessage(message);
+                    if (currentTuning.videoEnhancementEnabled) {
+                        videoEnhancer.process(frame, personMask, static_cast<float>(frameDelta),
+                                              currentTuning.videoEnhancementStrength,
+                                              currentTuning.cinematicStrength);
+                    }
+                }
+            }
+            if (!rendered) {
+                particleRenderer.render(frame, particleWorld, currentTuning, personMask);
+            }
             frameRenderMs = std::chrono::duration<double, std::milli>(
                                 Clock::now() - renderStart)
                                 .count();
             perfRenderMs += frameRenderMs;
             failureStage = QStringLiteral("interaction overlay");
             const auto overlayStart = Clock::now();
-            interaction.drawOverlay(frame);
             const particles::ParticleWorldStats particleStats = particleWorld.stats();
             failureStage = QStringLiteral("vision overlay");
-            drawOverlay(frame, analysis, metrics, &gestureState, false);
+            const bool diagnostics = diagnosticsVisible_.load(std::memory_order_relaxed) ||
+                                     calibration.capturing();
+            if (diagnostics) {
+                interaction.drawOverlay(frame);
+                drawOverlay(frame, analysis, metrics, &gestureState, false);
+            }
             perfOverlayMs += std::chrono::duration<double, std::milli>(Clock::now() - overlayStart)
                                  .count();
 
-            if (static_cast<int>(analysis.hands.size()) > bestHandCount) {
-                bestHandCount = static_cast<int>(analysis.hands.size());
-                bestAnnotated = frame.clone();
-            }
+            // Candidate selection is part of the same enabled interval and
+            // capture-time boundary as latest_ui.jpg.
+            screenshotSession.consider(frame, static_cast<int>(analysis.hands.size()),
+                                       capturedAtSec);
 
             failureStage = QStringLiteral("artifact image write");
             const auto artifactStart = Clock::now();
             activeStageCode_.store(11, std::memory_order_relaxed);
-            if (screenshotSavingRequested_.load(std::memory_order_acquire) &&
-                artifactWriter.accepting() && elapsed - lastArtifactTime >= 1.0) {
+            if (screenshotSession.accepts(capturedAtSec) && artifactWriter.accepting() &&
+                elapsed - lastArtifactTime >= 1.0) {
                 lastArtifactTime = elapsed;
                 artifactWriter.submit(frame.clone());
             }
@@ -981,6 +1166,7 @@ void VisionWorker::run() {
 
             QString headline;
             QString detail;
+            const bool rolesSwapped = appliedRolesSwapped;
             const QString controlSide = rolesSwapped ? QStringLiteral("画面右侧")
                                                      : QStringLiteral("画面左侧");
             const QString gatherSide = rolesSwapped ? QStringLiteral("画面左侧")
@@ -1124,12 +1310,16 @@ void VisionWorker::run() {
             continue;
         }
         applyScreenshotCommand();
-        const bool saveBest = screenshotSavingRequested_.load(std::memory_order_acquire) &&
+        const bool saveBest = screenshotSession.enabled() && screenshotSession.hasBest() &&
                               artifactWriter.accepting();
+        cv::Mat bestToSave;
+        if (saveBest) {
+            bestToSave = screenshotSession.bestImage();
+        }
         activeStageCode_.store(14, std::memory_order_relaxed);
         artifactWriter.stop();
-        if (saveBest && !bestAnnotated.empty()) {
-            cv::imwrite((outputDir / "best_ui.jpg").string(), bestAnnotated);
+        if (!bestToSave.empty()) {
+            cv::imwrite((outputDir / "best_ui.jpg").string(), bestToSave);
         }
         break;
         }  // camera reconnect loop

@@ -60,7 +60,7 @@ private:
     cv::Point2f orbitPointerPx_{};
 
     std::vector<int> selectedMembers_;
-    std::vector<cv::Vec3f> selectedOffsets_;
+    std::vector<int> auraMembers_;
     cv::Vec3f anchorWorld_{};
     cv::Vec3f anchorNormal_{};
     cv::Vec3f anchorPlaneOffset_{};

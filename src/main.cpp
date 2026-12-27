@@ -13,7 +13,7 @@
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QApplication::setApplicationName(QStringLiteral("AETHER"));
-    QApplication::setApplicationVersion(QStringLiteral("0.2.2"));
+    QApplication::setApplicationVersion(QStringLiteral("0.3.0"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(

@@ -11,7 +11,28 @@ $sourceDir = $root
 $buildDir = Join-Path $root "build"
 $qtDir = Join-Path $root "third_party\Qt\6.8.3\msvc2022_64"
 $openCvDir = Join-Path $root "third_party\opencv\opencv\build"
-$vsRoot = "C:\Program Files\Microsoft Visual Studio\2022\Community"
+$vsRoot = $null
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $vswhere) {
+    $foundVs = & $vswhere -latest -products '*' `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath
+    if ($LASTEXITCODE -eq 0 -and $foundVs) {
+        $vsRoot = ($foundVs | Select-Object -First 1).Trim()
+    }
+}
+if (-not $vsRoot) {
+    foreach ($edition in @("Enterprise", "Professional", "Community", "BuildTools")) {
+        $candidateRoot = Join-Path $env:ProgramFiles "Microsoft Visual Studio\2022\$edition"
+        if (Test-Path -LiteralPath (Join-Path $candidateRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")) {
+            $vsRoot = $candidateRoot
+            break
+        }
+    }
+}
+if (-not $vsRoot) {
+    throw "Visual Studio 2022 with the MSVC x64 toolchain was not found."
+}
 $cmake = Join-Path $vsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 $ctest = Join-Path $vsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe"
 

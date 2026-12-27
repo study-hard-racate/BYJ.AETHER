@@ -1,5 +1,6 @@
 #include "app/AsyncImageWriter.h"
 #include "app/PerformanceTelemetry.h"
+#include "app/ScreenshotSession.h"
 
 #include <opencv2/core.hpp>
 
@@ -16,6 +17,7 @@ namespace {
 
 using aether::app::AsyncImageWriter;
 using aether::app::PerformanceTelemetry;
+using aether::app::ScreenshotSession;
 
 void require(bool condition, const std::string& message) {
     if (!condition) {
@@ -169,6 +171,40 @@ void testTelemetryQuantilesAndActualPaintedRate() {
             "telemetry reset did not clear run samples");
 }
 
+void testScreenshotSessionCannotReuseFramesBeforeEnable() {
+    const cv::Mat red(3, 4, CV_8UC3, cv::Scalar(0, 0, 255));
+    const cv::Mat green(3, 4, CV_8UC3, cv::Scalar(0, 255, 0));
+    ScreenshotSession session;
+    require(!session.enabled(), "screenshot session did not start disabled");
+    require(!session.consider(red, 2, 1.0), "disabled session accepted a candidate");
+
+    session.begin(10.0);
+    require(!session.consider(red, 2, 9.999),
+            "session accepted a frame captured before it was enabled");
+    require(!session.hasBest(), "pre-enable frame became the best candidate");
+    require(session.consider(green, 0, 10.001) && session.hasBest(),
+            "session rejected its first eligible frame");
+    require(session.bestImage().at<cv::Vec3b>(0, 0)[1] == 255,
+            "best candidate did not come from the enabled interval");
+
+    session.end();
+    require(!session.enabled() && !session.hasBest(),
+            "closing the interval did not clear the old best candidate");
+    session.begin(20.0);
+    require(!session.hasBest(), "a new enabled interval reused an old candidate");
+    require(session.consider(red, 2, 20.001), "second interval rejected its first frame");
+    // A merged off->on revision begins another generation at 30.0. The first
+    // frame of the old generation must not participate in the new comparison.
+    session.begin(30.0);
+    require(!session.hasBest() && session.generation() == 3,
+            "merged close/reopen did not start a fresh generation");
+    require(!session.consider(red, 2, 29.999), "new generation accepted old red frame");
+    require(session.consider(green, 0, 30.001) && session.bestHandCount() == 0,
+            "new generation did not consider its first eligible frame");
+    require(session.bestImage().at<cv::Vec3b>(0, 0)[1] == 255,
+            "new generation's best image was contaminated by the prior interval");
+}
+
 }  // namespace
 
 int main() {
@@ -176,8 +212,9 @@ int main() {
         testWriterDefaultsOffAndCancelDrainsActiveWrite();
         testWriterStopWaitsForSlowEncode();
         testTelemetryQuantilesAndActualPaintedRate();
-        std::cout << "App runtime tests passed: screenshot default-off/cancel/drain, slow writer shutdown, "
-                     "P50/P95 telemetry and actual painted FPS.\n";
+        testScreenshotSessionCannotReuseFramesBeforeEnable();
+        std::cout << "App runtime tests passed: screenshot interval isolation, default-off/cancel/drain, "
+                     "slow writer shutdown, P50/P95 telemetry and actual painted FPS.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "App runtime test failed: " << exception.what() << '\n';

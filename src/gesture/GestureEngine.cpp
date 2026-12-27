@@ -38,7 +38,45 @@ GestureEngine::GestureEngine(GestureConfig config) : config_(config) {
 
 void GestureEngine::reset() {
     const GestureConfig config = config_;
+    const bool swapped = rolesSwapped_;
     *this = GestureEngine(config);
+    rolesSwapped_ = swapped;
+}
+
+RoleSwapResult GestureEngine::setRolesSwapped(bool swapped) {
+    if (swapped == rolesSwapped_) {
+        return RoleSwapResult::Unchanged;
+    }
+    const bool activeInteraction = mode_ == InteractionMode::RightGathering ||
+                                   mode_ == InteractionMode::Frozen ||
+                                   (unlocked_ &&
+                                    (left_.confirmedPosture == HandPosture::Pinch ||
+                                     right_.confirmedPosture == HandPosture::Pinch));
+    if (activeInteraction) {
+        return RoleSwapResult::Busy;
+    }
+    rolesSwapped_ = swapped;
+    clearSessionStateKeepTrackers();
+    return RoleSwapResult::Applied;
+}
+
+void GestureEngine::clearSessionStateKeepTrackers() {
+    unlocked_ = false;
+    mode_ = InteractionMode::WaitingForUnlock;
+    neutralStartSec_ = -1.0;
+    lastUpdateTimestampSec_ = -1.0;
+    unlockProgress_ = 0.0F;
+    for (SideTracker* tracker : {&left_, &right_}) {
+        tracker->pendingPosture = HandPosture::Unknown;
+        tracker->confirmedPosture = HandPosture::Unknown;
+        tracker->pendingSinceSec = -1.0;
+        tracker->confirmedSinceSec = -1.0;
+        tracker->motionHistory.clear();
+        tracker->snapshot.confirmedPosture = HandPosture::Unknown;
+        tracker->snapshot.candidatePosture = HandPosture::Unknown;
+        tracker->snapshot.postureChangeProgress = 0.0F;
+        tracker->snapshot.palmTrail.clear();
+    }
 }
 
 void GestureEngine::setFlingSensitivity(float sensitivity) {
@@ -220,6 +258,10 @@ void GestureEngine::updateMissing(SideTracker& tracker, double timestampSec) {
     const double lostFor = tracker.lastSeenSec >= 0.0
                                ? timestampSec - tracker.lastSeenSec
                                : std::numeric_limits<double>::infinity();
+    // A missing frame breaks trajectory continuity immediately. Posture/loss
+    // hysteresis may still keep the hand active briefly, but a later release
+    // must not classify a fling from motion sampled before the gap.
+    tracker.motionHistory.clear();
     if (lostFor > config_.lossHoldSec) {
         tracker.active = false;
         tracker.recentlyLost = false;
@@ -228,7 +270,6 @@ void GestureEngine::updateMissing(SideTracker& tracker, double timestampSec) {
         tracker.confirmedPosture = HandPosture::Unknown;
         tracker.rawPosture = HandPosture::Unknown;
         tracker.pendingSinceSec = -1.0;
-        tracker.motionHistory.clear();
         tracker.palmWidthHistory.clear();
     } else {
         tracker.recentlyLost = true;
@@ -286,6 +327,24 @@ MotionWindow GestureEngine::queryMotionWindow(const SideTracker& tracker,
             samples.push_back(sample);
         }
     }
+    if (samples.size() < 2) {
+        return window;
+    }
+    if (samples.size() == 2 && config_.motionFallbackSpanSec > config_.motionWindowSec) {
+        // At 15-16 Hz the 120 ms window only contains the endpoint and one
+        // preceding sample. Borrow the nearest older point within a tightly
+        // bounded fallback span; normal frame rates keep the original path.
+        const double fallbackStart = endTimeSec - config_.motionFallbackSpanSec;
+        for (auto it = tracker.motionHistory.rbegin();
+             it != tracker.motionHistory.rend(); ++it) {
+            if (it->timestampSec < startTime - 1.0e-6) {
+                if (it->timestampSec >= fallbackStart - 1.0e-6) {
+                    samples.insert(samples.begin(), *it);
+                }
+                break;
+            }
+        }
+    }
     if (samples.size() < 3) {
         return window;
     }
@@ -335,26 +394,48 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         updateMissing(right_, timestampSec);
     }
 
-    GestureSnapshot snapshot;
-    snapshot.left = left_.snapshot;
-    snapshot.right = right_.snapshot;
+    // left_/right_ are stable physical-hand tracker slots. When the operator
+    // swaps duties, map those tracked hands onto logical control/action roles
+    // instead of flipping model handedness (which identity tracking would
+    // correctly reject as a label glitch).
+    SideTracker& controlTracker = rolesSwapped_ ? right_ : left_;
+    SideTracker& actionTracker = rolesSwapped_ ? left_ : right_;
+    const Transition controlTransition = rolesSwapped_ ? rightTransition : leftTransition;
+    const Transition actionTransition = rolesSwapped_ ? leftTransition : rightTransition;
 
-    // Startup requires both tracked hands to show a relaxed posture in a neutral
-    // separation for 250 ms. Open hands at startup therefore do not freeze the scene.
+    GestureSnapshot snapshot;
+    snapshot.left = controlTracker.snapshot;
+    snapshot.right = actionTracker.snapshot;
+    snapshot.left.side = HandSide::Left;
+    snapshot.right.side = HandSide::Right;
+
+    // Startup requires both physical hands to be visible in the current frame,
+    // relaxed and separated for 250 ms. Loss-hold keeps active tracking alive,
+    // but must never contribute to unlock progress.
+    const double sampleGapSec = lastUpdateTimestampSec_ >= 0.0
+                                    ? timestampSec - lastUpdateTimestampSec_
+                                    : std::numeric_limits<double>::infinity();
+    lastUpdateTimestampSec_ = timestampSec;
     if (!unlocked_) {
-        const bool bothNeutral = left_.active && right_.active &&
-                                 left_.rawPosture == HandPosture::Neutral &&
-                                 right_.rawPosture == HandPosture::Neutral;
+        const bool bothNeutral = controlTracker.observed && actionTracker.observed &&
+                                 controlTracker.rawPosture == HandPosture::Neutral &&
+                                 actionTracker.rawPosture == HandPosture::Neutral;
         bool separated = false;
         if (bothNeutral) {
             const float avgWidth = std::max(
-                1.0F, (left_.smoothedPalmWidthPx + right_.smoothedPalmWidthPx) * 0.5F);
-            separated = distance(left_.smoothedCenterPx, right_.smoothedCenterPx) /
+                1.0F, (controlTracker.smoothedPalmWidthPx +
+                       actionTracker.smoothedPalmWidthPx) * 0.5F);
+            separated = distance(controlTracker.smoothedCenterPx,
+                                 actionTracker.smoothedCenterPx) /
                             avgWidth >= static_cast<float>(config_.neutralSeparationPalmWidths);
         }
 
+        const bool continuousSamples =
+            neutralStartSec_ < 0.0 ||
+            (std::isfinite(sampleGapSec) && sampleGapSec >= 0.0 &&
+             sampleGapSec <= config_.unlockMaxSampleGapSec);
         if (bothNeutral && separated) {
-            if (neutralStartSec_ < 0.0) {
+            if (neutralStartSec_ < 0.0 || !continuousSamples) {
                 neutralStartSec_ = timestampSec;
             }
             const double held = timestampSec - neutralStartSec_;
@@ -363,6 +444,8 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             if (unlockProgress_ >= 1.0F) {
                 unlocked_ = true;
                 mode_ = InteractionMode::Idle;
+                snapshot.unlocked = true;
+                snapshot.unlockProgress = 1.0F;
                 snapshot.events.push_back(
                     {GestureEventType::Unlocked, timestampSec, ReleaseIntent::None, {}});
             }
@@ -394,25 +477,25 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             output.events.push_back({type, timestampSec, ReleaseIntent::None, {}});
         };
 
-        pinchEvent(HandSide::Left, leftTransition, snapshot);
-        pinchEvent(HandSide::Right, rightTransition, snapshot);
+        pinchEvent(HandSide::Left, controlTransition, snapshot);
+        pinchEvent(HandSide::Right, actionTransition, snapshot);
 
-        if (rightTransition.changed) {
-            if (rightTransition.to == HandPosture::Fist &&
-                rightTransition.from != HandPosture::Fist &&
+        if (actionTransition.changed) {
+            if (actionTransition.to == HandPosture::Fist &&
+                actionTransition.from != HandPosture::Fist &&
                 mode_ != InteractionMode::Frozen) {
                 mode_ = InteractionMode::RightGathering;
                 snapshot.events.push_back(
                     {GestureEventType::RightGatherStarted, timestampSec,
                      ReleaseIntent::None, {},
-                     timestampSec - rightTransition.firstCandidateTimeSec});
+                     timestampSec - actionTransition.firstCandidateTimeSec});
             }
             if (mode_ != InteractionMode::Frozen &&
                 mode_ == InteractionMode::RightGathering &&
-                rightTransition.changed &&
-                rightTransition.to == HandPosture::Open) {
+                actionTransition.changed &&
+                actionTransition.to == HandPosture::Open) {
                 const MotionWindow motion = queryMotionWindow(
-                    right_, rightTransition.firstCandidateTimeSec);
+                    actionTracker, actionTransition.firstCandidateTimeSec);
                 const float sensitivity = std::clamp(config_.flingSensitivity, 0.45F, 2.20F);
                 const float speedThreshold =
                     static_cast<float>(config_.launchSpeedPalmWidthsPerSec) / sensitivity;
@@ -438,17 +521,17 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             }
         }
 
-        if (leftTransition.changed) {
-            if (leftTransition.to == HandPosture::Open &&
-                leftTransition.from != HandPosture::Open &&
+        if (controlTransition.changed) {
+            if (controlTransition.to == HandPosture::Open &&
+                controlTransition.from != HandPosture::Open &&
                 mode_ != InteractionMode::Frozen) {
                 mode_ = InteractionMode::Frozen;
                 snapshot.events.push_back(
                     {GestureEventType::LeftFreeze, timestampSec,
                      ReleaseIntent::None, {}});
             }
-            if (leftTransition.to == HandPosture::Fist &&
-                leftTransition.from != HandPosture::Fist &&
+            if (controlTransition.to == HandPosture::Fist &&
+                controlTransition.from != HandPosture::Fist &&
                 mode_ == InteractionMode::Frozen) {
                 mode_ = InteractionMode::Idle;
                 snapshot.events.push_back(
@@ -457,7 +540,7 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             }
         }
 
-        if (mode_ == InteractionMode::RightGathering && !right_.active) {
+        if (mode_ == InteractionMode::RightGathering && !actionTracker.active) {
             mode_ = InteractionMode::Idle;
         }
     }
@@ -465,30 +548,34 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     snapshot.unlocked = unlocked_;
     snapshot.unlockProgress = unlockProgress_;
     snapshot.mode = mode_;
-    snapshot.left = left_.snapshot;
-    snapshot.right = right_.snapshot;
+    snapshot.left = controlTracker.snapshot;
+    snapshot.right = actionTracker.snapshot;
+    snapshot.left.side = HandSide::Left;
+    snapshot.right.side = HandSide::Right;
 
     // Presentation consumes this read-only diagnosis instead of repeating the
     // gesture rules in the Qt layer. Missing flags refer to logical hand slots
     // after any role swap, matching the rest of GestureSnapshot.
     GestureGuidanceState guidance;
     if (!unlocked_) {
-        guidance.missingLeft = !left_.observed;
-        guidance.missingRight = !right_.observed;
+        guidance.missingLeft = !controlTracker.observed;
+        guidance.missingRight = !actionTracker.observed;
         if (guidance.missingLeft || guidance.missingRight) {
             guidance.type = GestureGuidance::NeedBothHands;
-        } else if (left_.rawPosture != HandPosture::Neutral &&
-                   right_.rawPosture != HandPosture::Neutral) {
+        } else if (controlTracker.rawPosture != HandPosture::Neutral &&
+                   actionTracker.rawPosture != HandPosture::Neutral) {
             guidance.type = GestureGuidance::RelaxBothHands;
-        } else if (left_.rawPosture != HandPosture::Neutral) {
+        } else if (controlTracker.rawPosture != HandPosture::Neutral) {
             guidance.type = GestureGuidance::RelaxLeftHand;
-        } else if (right_.rawPosture != HandPosture::Neutral) {
+        } else if (actionTracker.rawPosture != HandPosture::Neutral) {
             guidance.type = GestureGuidance::RelaxRightHand;
         } else {
             const float avgWidth = std::max(
-                1.0F, (left_.smoothedPalmWidthPx + right_.smoothedPalmWidthPx) * 0.5F);
+                1.0F, (controlTracker.smoothedPalmWidthPx +
+                       actionTracker.smoothedPalmWidthPx) * 0.5F);
             const bool separated =
-                distance(left_.smoothedCenterPx, right_.smoothedCenterPx) / avgWidth >=
+                distance(controlTracker.smoothedCenterPx,
+                         actionTracker.smoothedCenterPx) / avgWidth >=
                 static_cast<float>(config_.neutralSeparationPalmWidths);
             guidance.type = separated ? GestureGuidance::HoldNeutral
                                       : GestureGuidance::HandsTooClose;
@@ -498,11 +585,13 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         guidance.type = GestureGuidance::FrozenRestore;
     } else if (mode_ == InteractionMode::RightGathering) {
         guidance.type = GestureGuidance::Gathering;
-        guidance.progress = std::clamp(right_.snapshot.postureChangeProgress, 0.0F, 1.0F);
-    } else if (right_.rawPosture == HandPosture::Fist &&
-               right_.confirmedPosture != HandPosture::Fist) {
+        guidance.progress = std::clamp(actionTracker.snapshot.postureChangeProgress,
+                                        0.0F, 1.0F);
+    } else if (actionTracker.rawPosture == HandPosture::Fist &&
+               actionTracker.confirmedPosture != HandPosture::Fist) {
         guidance.type = GestureGuidance::ConfirmGather;
-        guidance.progress = std::clamp(right_.snapshot.postureChangeProgress, 0.0F, 1.0F);
+        guidance.progress = std::clamp(actionTracker.snapshot.postureChangeProgress,
+                                        0.0F, 1.0F);
     }
     snapshot.guidance = guidance;
     return snapshot;

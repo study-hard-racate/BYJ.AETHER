@@ -16,7 +16,7 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
     unset(CMAKE_GENERATOR_PLATFORM)
 endif()
 
-project(AETHER VERSION 0.2.2 LANGUAGES CXX)
+project(AETHER VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,6 +71,8 @@ add_library(aether_vision STATIC
     src/app/AsyncImageWriter.h
     src/app/PerformanceTelemetry.cpp
     src/app/PerformanceTelemetry.h
+    src/app/ScreenshotSession.cpp
+    src/app/ScreenshotSession.h
     src/gesture/GestureEngine.cpp
     src/gesture/GestureEngine.h
     src/gesture/GestureCalibration.cpp
@@ -82,6 +84,10 @@ add_library(aether_vision STATIC
     src/interaction/InteractionController.h
     src/particles/Camera3D.cpp
     src/particles/Camera3D.h
+    src/particles/D3D11Renderer.cpp
+    src/particles/D3D11Renderer.h
+    src/particles/LocalGrabField.cpp
+    src/particles/LocalGrabField.h
     src/particles/ParticleTypes.h
     src/particles/ParticleWorld.cpp
     src/particles/ParticleWorld.h
@@ -94,6 +100,8 @@ add_library(aether_vision STATIC
     src/vision/HandPoseEstimator.h
     src/vision/LatestFrameGrabber.cpp
     src/vision/LatestFrameGrabber.h
+    src/vision/MaskRefiner.cpp
+    src/vision/MaskRefiner.h
     src/vision/OverlayRenderer.cpp
     src/vision/OverlayRenderer.h
     src/vision/PalmDetector.cpp
@@ -103,12 +111,18 @@ add_library(aether_vision STATIC
     src/vision/Types.h
     src/vision/VisionEngine.cpp
     src/vision/VisionEngine.h
+    src/vision/VideoEnhancer.cpp
+    src/vision/VideoEnhancer.h
 )
 target_include_directories(aether_vision PUBLIC
     "${CMAKE_SOURCE_DIR}/src"
     ${OpenCV_INCLUDE_DIRS}
 )
 target_link_libraries(aether_vision PUBLIC ${OpenCV_LIBS})
+if(WIN32)
+    target_link_libraries(aether_vision PUBLIC d3d11 dxgi d3dcompiler)
+    target_compile_definitions(aether_vision PRIVATE AETHER_HAS_D3D11=1)
+endif()
 target_compile_definitions(aether_vision PUBLIC
     AETHER_DEFAULT_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets"
 )
@@ -203,6 +217,18 @@ if(BUILD_TESTING)
     target_link_libraries(aether_renderer_tests PRIVATE aether_vision)
     add_test(NAME aether_renderer_features COMMAND aether_renderer_tests)
 
+    add_executable(aether_local_grab_tests
+        tests/local_grab_field_tests.cpp
+    )
+    target_link_libraries(aether_local_grab_tests PRIVATE aether_vision)
+    add_test(NAME aether_local_grab_field COMMAND aether_local_grab_tests)
+
+    add_executable(aether_video_enhancement_tests
+        tests/video_enhancement_tests.cpp
+    )
+    target_link_libraries(aether_video_enhancement_tests PRIVATE aether_vision)
+    add_test(NAME aether_video_enhancement COMMAND aether_video_enhancement_tests)
+
     add_executable(aether_calibration_store_tests
         tests/calibration_store_tests.cpp
         src/app/CalibrationStore.cpp
@@ -249,6 +275,22 @@ if(BUILD_TESTING)
     target_link_libraries(aether_vision_tracking_benchmark PRIVATE aether_vision)
     aether_copy_runtime(aether_vision_tracking_benchmark)
 
+    add_executable(aether_video_enhancement_benchmark
+        tests/video_enhancement_benchmark.cpp
+    )
+    target_link_libraries(aether_video_enhancement_benchmark PRIVATE aether_vision)
+
+    add_executable(aether_gpu_renderer_benchmark
+        tests/gpu_renderer_benchmark.cpp
+    )
+    target_link_libraries(aether_gpu_renderer_benchmark PRIVATE aether_vision)
+
+    add_executable(aether_d3d11_backend_tests
+        tests/gpu_renderer_tests.cpp
+    )
+    target_link_libraries(aether_d3d11_backend_tests PRIVATE aether_vision)
+    add_test(NAME aether_d3d11_backend COMMAND aether_d3d11_backend_tests)
+
     add_executable(aether_operation_guide_tests
         tests/operation_guide_tests.cpp
         src/app/OperationGuide.cpp
@@ -256,6 +298,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_operation_guide_tests PRIVATE aether_vision Qt6::Core)
     add_test(NAME aether_operation_guide COMMAND aether_operation_guide_tests)
+
+    add_executable(aether_fling_rate_replay_tests
+        tests/fling_rate_replay_tests.cpp
+    )
+    target_link_libraries(aether_fling_rate_replay_tests PRIVATE aether_vision)
+    add_test(NAME aether_fling_rate_replay COMMAND aether_fling_rate_replay_tests)
 endif()
 
 # Qt Creator's default NMake/JOM generator on localized MSVC installations can
@@ -275,7 +323,10 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
             aether_renderer_tests aether_calibration_store_tests
             aether_overlay_tests aether_app_runtime_tests
             aether_gesture_timing_experiment aether_gesture_particle_tests
-            aether_vision_tracking_tests aether_operation_guide_tests)
+            aether_vision_tracking_tests aether_operation_guide_tests
+            aether_fling_rate_replay_tests aether_local_grab_tests
+            aether_video_enhancement_tests aether_d3d11_backend_tests
+            aether_video_enhancement_benchmark aether_gpu_renderer_benchmark)
         if(NOT TARGET ${aether_target})
             continue()
         endif()

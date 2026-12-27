@@ -1,6 +1,7 @@
 #include "app/ControlPanel.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -147,6 +148,33 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     occlusionCheck_->setToolTip(QStringLiteral("关闭后所有粒子都会显示在人物前方"));
     visualLayout->addWidget(occlusionCheck_);
 
+    videoEnhancementCheck_ = new QCheckBox(
+        QStringLiteral("自动曝光、肤色保护与清晰度校正"), visualCard);
+    videoEnhancementCheck_->setToolTip(
+        QStringLiteral("只处理显示副本；关闭后恢复未经校正的摄像头画面，不影响手势识别"));
+    visualLayout->addWidget(videoEnhancementCheck_);
+
+    auto* backendRow = new QHBoxLayout();
+    backendRow->setContentsMargins(0, 0, 0, 0);
+    auto* backendLabel = new QLabel(QStringLiteral("粒子渲染后端"), visualCard);
+    backendLabel->setObjectName(QStringLiteral("sliderTitle"));
+    rendererBackendCombo_ = new QComboBox(visualCard);
+    rendererBackendCombo_->setToolTip(
+        QStringLiteral("自动优先 D3D11 并在失败时回退 CPU；CPU 模式不会创建 GPU 设备"));
+    rendererBackendCombo_->addItem(QStringLiteral("自动 · GPU 优先"),
+                                   static_cast<int>(particles::RendererBackendChoice::Auto));
+    rendererBackendCombo_->addItem(QStringLiteral("GPU · D3D11"),
+                                   static_cast<int>(particles::RendererBackendChoice::Gpu));
+    rendererBackendCombo_->addItem(QStringLiteral("CPU · 软件参考"),
+                                   static_cast<int>(particles::RendererBackendChoice::Cpu));
+    rendererBackendCombo_->setStyleSheet(QStringLiteral(
+        "QComboBox { color: #dce8f8; background: #17263d; border: 1px solid #2a4767; "
+        "border-radius: 7px; padding: 4px 8px; } QComboBox QAbstractItemView { "
+        "background: #101c30; color: #dce8f8; selection-background-color: #24596a; }"));
+    backendRow->addWidget(backendLabel, 1);
+    backendRow->addWidget(rendererBackendCombo_, 1);
+    visualLayout->addLayout(backendRow);
+
     visualLayout->addWidget(createSliderRow(
         visualLayout, QStringLiteral("粒子密度"), 45, 150,
         QStringLiteral("调整模拟粒子数量；低密度更清爽，高密度更有星海感"),
@@ -171,6 +199,14 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         visualLayout, QStringLiteral("爆发拖尾"), 20, 150,
         QStringLiteral("控制聚集、飞行与爆发的渐隐拖尾强度"),
         trailSlider_, trailValue_));
+    visualLayout->addWidget(createSliderRow(
+        visualLayout, QStringLiteral("墨影景深与暗角"), 0, 110,
+        QStringLiteral("保护人物，只对背景做柔化、降饱和和边缘压暗；0 为关闭"),
+        cinematicSlider_, cinematicValue_));
+
+    immersiveCheck_ = new QCheckBox(QStringLiteral("沉浸界面 · 默认隐藏调校栏"), visualCard);
+    immersiveCheck_->setToolTip(QStringLiteral("开启后按 H 可随时呼出调校侧栏；骨架只在诊断与校准时显示"));
+    visualLayout->addWidget(immersiveCheck_);
     root->addWidget(visualCard);
 
     auto* calibrationCard = new QFrame(this);
@@ -228,7 +264,7 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     calibrationLayout->addWidget(calibrationSummary_);
     root->addWidget(calibrationCard);
 
-    auto* footer = new QLabel(QStringLiteral("S 切换左右手  ·  F11 全屏  ·  H 收起/展开调校"), this);
+    auto* footer = new QLabel(QStringLiteral("H 调校  ·  D 诊断  ·  F11 全屏  ·  S 切换左右手"), this);
     footer->setObjectName(QStringLiteral("footerHint"));
     footer->setAlignment(Qt::AlignCenter);
     root->addWidget(footer);
@@ -270,9 +306,31 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         updateTuningLabels();
         emit visualTuningChanged(tuning_);
     });
+    connect(cinematicSlider_, &QSlider::valueChanged, this, [this](int value) {
+        if (updating_) return;
+        tuning_.cinematicStrength = static_cast<float>(value) / 100.0F;
+        updateTuningLabels();
+        emit visualTuningChanged(tuning_);
+    });
     connect(occlusionCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         if (updating_) return;
         tuning_.occlusionEnabled = checked;
+        emit visualTuningChanged(tuning_);
+    });
+    connect(videoEnhancementCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (updating_) return;
+        tuning_.videoEnhancementEnabled = checked;
+        emit visualTuningChanged(tuning_);
+    });
+    connect(immersiveCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (updating_) return;
+        tuning_.immersivePresentation = checked;
+        emit visualTuningChanged(tuning_);
+    });
+    connect(rendererBackendCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (updating_ || index < 0) return;
+        tuning_.rendererBackend = static_cast<particles::RendererBackendChoice>(
+            rendererBackendCombo_->itemData(index).toInt());
         emit visualTuningChanged(tuning_);
     });
     connect(screenshotCheck_, &QCheckBox::toggled, this, [this](bool checked) {
@@ -367,7 +425,12 @@ void ControlPanel::setVisualTuning(const particles::VisualTuning& tuning) {
     flingSlider_->setValue(static_cast<int>(std::lround(tuning_.flingSensitivity * 100.0F)));
     bloomSlider_->setValue(static_cast<int>(std::lround(tuning_.bloomStrength * 100.0F)));
     trailSlider_->setValue(static_cast<int>(std::lround(tuning_.trailStrength * 100.0F)));
+    cinematicSlider_->setValue(static_cast<int>(std::lround(tuning_.cinematicStrength * 100.0F)));
     occlusionCheck_->setChecked(tuning_.occlusionEnabled);
+    videoEnhancementCheck_->setChecked(tuning_.videoEnhancementEnabled);
+    immersiveCheck_->setChecked(tuning_.immersivePresentation);
+    rendererBackendCombo_->setCurrentIndex(std::max(
+        0, rendererBackendCombo_->findData(static_cast<int>(tuning_.rendererBackend))));
     updating_ = false;
     updateTuningLabels();
 }
@@ -384,6 +447,9 @@ void ControlPanel::updateTuningLabels() {
     trailValue_->setText(tuning_.trailStrength <= 0.02F
                              ? QStringLiteral("关闭")
                              : QStringLiteral("%1%").arg(static_cast<int>(std::lround(tuning_.trailStrength * 100.0F))));
+    cinematicValue_->setText(tuning_.cinematicStrength <= 0.005F
+                                 ? QStringLiteral("关闭")
+                                 : QStringLiteral("%1%").arg(static_cast<int>(std::lround(tuning_.cinematicStrength * 100.0F))));
 }
 
 void ControlPanel::setCalibrationStatus(const QString& phase, double progress,

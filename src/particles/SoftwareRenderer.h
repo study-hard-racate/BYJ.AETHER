@@ -44,6 +44,8 @@ private:
     std::vector<Sprite> sprites_;
     mutable cv::Mat foregroundBuffer_;
     mutable cv::Mat backgroundBuffer_;
+    mutable cv::Mat foregroundBloomBuffer_;
+    mutable cv::Mat backgroundBloomBuffer_;
     mutable cv::Mat foregroundGlow_;
     mutable cv::Mat backgroundGlow_;
     mutable cv::Mat ringMask_;

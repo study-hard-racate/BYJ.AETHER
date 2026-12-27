@@ -7,6 +7,7 @@
 #include <array>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -63,6 +64,9 @@ private:
     std::array<int, 3> rejected_{0, 0, 0};
 
     QCheckBox* occlusionCheck_ = nullptr;
+    QCheckBox* videoEnhancementCheck_ = nullptr;
+    QCheckBox* immersiveCheck_ = nullptr;
+    QComboBox* rendererBackendCombo_ = nullptr;
     QCheckBox* screenshotCheck_ = nullptr;
     QLabel* screenshotStatus_ = nullptr;
     QLabel* cameraStatus_ = nullptr;
@@ -74,12 +78,14 @@ private:
     QSlider* flingSlider_ = nullptr;
     QSlider* bloomSlider_ = nullptr;
     QSlider* trailSlider_ = nullptr;
+    QSlider* cinematicSlider_ = nullptr;
     QLabel* densityValue_ = nullptr;
     QLabel* orbValue_ = nullptr;
     QLabel* particleValue_ = nullptr;
     QLabel* flingValue_ = nullptr;
     QLabel* bloomValue_ = nullptr;
     QLabel* trailValue_ = nullptr;
+    QLabel* cinematicValue_ = nullptr;
 
     QLabel* calibrationBadge_ = nullptr;
     QLabel* calibrationHint_ = nullptr;

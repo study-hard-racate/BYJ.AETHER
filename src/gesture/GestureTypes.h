@@ -72,6 +72,7 @@ enum class GestureEventType {
 struct GestureConfig {
     int palmWidthHistory = 7;
     double neutralUnlockDurationSec = 0.25;
+    double unlockMaxSampleGapSec = 0.10;
     double neutralSeparationPalmWidths = 1.0;
     double fistHoldSec = 0.18;
     double openHoldSec = 0.18;
@@ -80,6 +81,7 @@ struct GestureConfig {
     double unknownHoldSec = 0.16;
     double lossHoldSec = 0.30;
     double motionWindowSec = 0.12;
+    double motionFallbackSpanSec = 0.15;
     double launchSpeedPalmWidthsPerSec = 3.0;
     double launchNetDisplacementPalmWidths = 0.30;
     double launchStraightness = 0.7;

@@ -455,6 +455,90 @@ void testFrozenReleaseIsConsumed() {
     require(unfreezed, "left fist did not unfreeze after consumed right release");
 }
 
+void testUnlockRequiresContinuousVisibleHands() {
+    GestureEngine lostHands;
+    GestureSnapshot snapshot = lostHands.update(0.0, neutralPair(0.0F));
+    require(!snapshot.unlocked, "one neutral frame unlocked immediately");
+    for (int i = 1; i <= 9; ++i) {
+        snapshot = lostHands.update(static_cast<double>(i) / 30.0, {});
+        require(!snapshot.unlocked, "vanished hands reused loss-hold time to unlock");
+        require(snapshot.unlockProgress == 0.0F,
+                "missing hands retained unlock progress");
+    }
+
+    GestureEngine interrupted;
+    double time = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        interrupted.update(time, neutralPair(static_cast<float>(time)));
+        time += 1.0 / 30.0;
+    }
+    interrupted.update(time, {});
+    time += 1.0 / 30.0;
+    const double resumedAt = time;
+    double unlockedAt = -1.0;
+    bool unlocked = false;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = interrupted.update(time, neutralPair(static_cast<float>(time)));
+        if (snapshot.unlocked && unlockedAt < 0.0) {
+            unlockedAt = time;
+        }
+        unlocked = unlocked || snapshot.unlocked;
+        time += 1.0 / 30.0;
+    }
+    require(unlocked && unlockedAt - resumedAt + 1.0e-6 >= 0.25,
+            "resume after a missing frame did not start a fresh 250 ms window");
+
+    GestureEngine staleClock;
+    staleClock.update(0.0, neutralPair(0.0F));
+    snapshot = staleClock.update(0.20, neutralPair(0.20F));
+    require(!snapshot.unlocked && snapshot.unlockProgress == 0.0F,
+            "a long sampling gap reused old unlock progress");
+    for (int i = 1; i <= 8; ++i) {
+        snapshot = staleClock.update(0.20 + static_cast<double>(i) / 30.0,
+                                     neutralPair(0.20F));
+    }
+    require(snapshot.unlocked, "continuous neutral samples did not unlock after 250 ms");
+
+    GestureEngine lowRate;
+    for (int i = 0; i < 5; ++i) {
+        snapshot = lowRate.update(static_cast<double>(i) / 15.0,
+                                  neutralPair(0.0F));
+    }
+    require(snapshot.unlocked, "15 Hz continuous neutral samples should still unlock");
+}
+
+void testExplicitRoleSwapMapsTrackedHands() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+    require(engine.setRolesSwapped(true) == RoleSwapResult::Applied,
+            "idle engine rejected an explicit role swap");
+    require(engine.rolesSwapped() && !engine.update(time, neutralPair(0.0F)).unlocked,
+            "role swap did not invalidate the previous unlock session");
+    time += 1.0 / 30.0;
+    advanceNeutral(engine, time, 12);
+    GestureSnapshot snapshot = engine.update(time, neutralPair(static_cast<float>(time)));
+    time += 1.0 / 30.0;
+    require(snapshot.unlocked, "role-swapped engine did not unlock after fresh neutral hold");
+    require(std::abs(snapshot.left.palmCenterPx.x - 740.0F) < 12.0F &&
+                std::abs(snapshot.right.palmCenterPx.x - 260.0F) < 12.0F,
+            "logical control/action roles do not match the swapped physical hands");
+
+    bool gathered = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        gathered = gathered || hasEvent(snapshot, GestureEventType::RightGatherStarted);
+        time += 1.0 / 30.0;
+    }
+    require(gathered && snapshot.mode == InteractionMode::RightGathering,
+            "the physical left hand did not become the swapped gathering hand");
+    require(engine.setRolesSwapped(false) == RoleSwapResult::Busy && engine.rolesSwapped(),
+            "active gathering incorrectly accepted a mid-action role swap");
+}
+
 }  // namespace
 
 int main() {
@@ -466,9 +550,11 @@ int main() {
         testLossHoldAndIdentity();
         testReleaseSurvivesUnknownGap();
         testFrozenReleaseIsConsumed();
+        testUnlockRequiresContinuousVisibleHands();
+        testExplicitRoleSwapMapsTrackedHands();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
-                     "trajectory release, freeze/unfreeze, pinch, loss hold, identity and "
-                     "frozen-release consumption.\n";
+                     "continuous unlock, explicit role mapping, trajectory release, "
+                     "freeze/unfreeze, pinch, loss hold, identity and frozen-release consumption.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';

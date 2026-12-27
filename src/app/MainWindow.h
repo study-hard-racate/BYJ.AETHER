@@ -35,6 +35,8 @@ private slots:
 private:
     void saveVisualTuning(const particles::VisualTuning& tuning) const;
     void showOperationGuide();
+    void applyPresentationState();
+    void saveFullscreenPreference(bool fullscreen) const;
 
     VisionWorker* worker_ = nullptr;
     VideoCanvas* canvas_ = nullptr;
@@ -47,6 +49,9 @@ private:
     QString fatalError_;
     double autoExitDuration_ = 0.0;
     bool closePending_ = false;
+    bool immersiveActive_ = true;
+    bool chromeVisible_ = false;
+    bool diagnosticsVisible_ = false;
 };
 
 }  // namespace aether::app

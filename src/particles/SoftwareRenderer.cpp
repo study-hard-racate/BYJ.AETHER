@@ -11,8 +11,9 @@ namespace aether::particles {
 namespace {
 
 constexpr float kTwoPi = 6.28318530717958647692F;
-constexpr float kMaxEmission = 16.0F;
-constexpr float kCompositeGain = 1.46F;
+constexpr float kPi = 3.14159265358979323846F;
+constexpr float kMaxEmission = 8.0F;
+constexpr float kCompositeGain = 1.08F;
 
 float vectorLength(const cv::Vec3f& value) {
     return std::sqrt(value.dot(value));
@@ -165,6 +166,8 @@ void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat
                               std::max(1, (emission.rows + 7) / 8));
     cv::resize(emission, bloomQuarter_, quarterSize, 0.0, 0.0, cv::INTER_AREA);
 
+    // The caller supplies an emissive-only buffer (never the finished camera
+    // image), so ambient smoke and bright windows cannot become Bloom sources.
     const float radiusScale = 0.88F + 0.24F * std::clamp(strength, 0.0F, 1.5F);
     cv::GaussianBlur(bloomQuarter_, bloomTight_, cv::Size(0, 0), 1.55F * radiusScale);
 
@@ -181,7 +184,7 @@ void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat
 
     cv::addWeighted(bloomTight_, 0.36F, bloomWideQuarter_, 0.40F, 0.0, bloomCombined_);
     cv::addWeighted(bloomCombined_, 1.0F, bloomHazeQuarter_, 0.30F, 0.0, bloomCombined_);
-    bloomCombined_.convertTo(bloomHalfGlow_, CV_32FC3, strength * 0.95F);
+    bloomCombined_.convertTo(bloomHalfGlow_, CV_32FC3, strength * 3.40F);
     cv::resize(bloomHalfGlow_, glow, emission.size(), 0.0, 0.0, cv::INTER_LINEAR);
 }
 
@@ -221,7 +224,7 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             ringMask_.create(foreground.size(), CV_8UC1);
         }
         ringMask_.setTo(cv::Scalar::all(0));
-        const int thickness = progress < 0.35F ? 3 : 2;
+        const int thickness = progress < 0.28F ? 2 : 1;
         cv::polylines(ringMask_, points, false,
                       cv::Scalar(std::clamp(255.0F * fade, 0.0F, 255.0F)),
                       thickness, cv::LINE_AA);
@@ -231,12 +234,12 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
                             camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
         cv::Mat& target = behind ? background : foreground;
         bloomSources |= behind ? 2 : 1;
-        const cv::Vec3f color{0.98F, 0.72F, 0.38F};
+        const cv::Vec3f color{0.72F, 0.62F, 0.52F};
         for (const cv::Point& point : activePixels) {
             const float alpha = static_cast<float>(ringMask_.at<unsigned char>(point)) /
                                 255.0F;
             float* pixel = target.ptr<float>(point.y) + point.x * 3;
-            const float energy = alpha * fade * 0.86F;
+            const float energy = alpha * fade * 0.36F;
             pixel[0] = std::min(kMaxEmission, pixel[0] + color[0] * energy);
             pixel[1] = std::min(kMaxEmission, pixel[1] + color[1] * energy);
             pixel[2] = std::min(kMaxEmission, pixel[2] + color[2] * energy);
@@ -271,7 +274,6 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     // while preserving per-pixel body occlusion for background stars.
     if (!shockwaveActive && worldStats.ambientCount == world.activeParticleCount()) {
         const float particleScale = std::clamp(tuning.particleSizeScale, 0.45F, 1.80F);
-        const cv::Vec3f color{0.98F, 0.68F, 0.36F};
         for (int i = 0; i < world.activeParticleCount(); ++i) {
             const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
             const ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
@@ -283,7 +285,20 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                                 camera.worldToCameraRotated(particle.position)[2] < 0.0F;
             float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
             radiusPx = std::clamp(radiusPx, 0.52F, 12.0F * particleScale);
-            const float strength = particle.brightness * 0.42F * kCompositeGain * 255.0F;
+            cv::Vec3f color{0.55F, 0.40F, 0.32F};
+            float strengthGain = 0.44F;
+            float radiusScale = 1.08F;
+            if (particle.visualRole == ParticleVisualRole::StarDust) {
+                color = {0.92F, 0.70F, 0.42F};
+                strengthGain = 0.52F;
+                radiusScale = 0.95F;
+            } else if (particle.visualRole == ParticleVisualRole::WarmMote) {
+                color = {0.28F, 0.52F, 0.95F};
+                strengthGain = 0.60F;
+                radiusScale = 0.88F;
+            }
+            radiusPx = std::max(0.48F, radiusPx * radiusScale);
+            const float strength = particle.brightness * strengthGain * kCompositeGain * 255.0F;
             addAmbientSprite(bgrImage, current.screen.x, current.screen.y,
                              selectSprite(radiusPx), color, strength,
                              behind ? &personAlpha : nullptr);
@@ -294,21 +309,32 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     if (foregroundBuffer_.size() != bgrImage.size() || foregroundBuffer_.type() != CV_32FC3) {
         foregroundBuffer_.create(bgrImage.size(), CV_32FC3);
         backgroundBuffer_.create(bgrImage.size(), CV_32FC3);
+        foregroundBloomBuffer_.create(bgrImage.size(), CV_32FC3);
+        backgroundBloomBuffer_.create(bgrImage.size(), CV_32FC3);
         foregroundGlow_.create(bgrImage.size(), CV_32FC3);
         backgroundGlow_.create(bgrImage.size(), CV_32FC3);
     }
     foregroundBuffer_.setTo(cv::Scalar::all(0.0));
     backgroundBuffer_.setTo(cv::Scalar::all(0.0));
+    foregroundBloomBuffer_.setTo(cv::Scalar::all(0.0));
+    backgroundBloomBuffer_.setTo(cv::Scalar::all(0.0));
     cv::Mat& foreground = foregroundBuffer_;
     cv::Mat& background = backgroundBuffer_;
     bool foregroundBloomSource = false;
     bool backgroundBloomSource = false;
     const float trailGain = std::clamp(tuning.trailStrength, 0.0F, 1.80F);
     const float particleScale = std::clamp(tuning.particleSizeScale, 0.45F, 1.80F);
+    // At the default ~5k density quality is unchanged. Only above that do we
+    // spend fewer samples per trail, keeping the same duration/curve while
+    // capping the render cost of high-density 7.5k+ presets.
+    const float trailBudgetScale = 1.0F - 0.28F * std::clamp(
+        (static_cast<float>(world.activeParticleCount()) - 5000.0F) / 2500.0F,
+        0.0F, 1.0F);
 
     const auto drawTrail = [&](const Particle& particle, const ProjectedPoint& current,
                                float radiusPx, float intensity, float durationSec,
-                               int maximumSamples, const cv::Vec3f& color, bool behind) {
+                               int maximumSamples, const cv::Vec3f& color, bool behind,
+                               float curveGain) {
         cv::Mat& layer = behind ? background : foreground;
         if (trailGain <= 0.005F || durationSec <= 0.0F) {
             return;
@@ -331,18 +357,24 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         if (screenLength < 1.0F) {
             return;
         }
-        const int samples = std::clamp(static_cast<int>(std::ceil(screenLength / 1.65F)),
+        const float perpendicularX = -dy / screenLength;
+        const float perpendicularY = dx / screenLength;
+        const float curveLength = std::min(18.0F, screenLength * (0.07F + 0.10F * curveGain));
+        const float curvePhase = particle.ribbonPhase + particle.ageSec * 1.35F;
+        const int samples = std::clamp(static_cast<int>(std::ceil(screenLength / 1.38F)),
                                        3, maximumSamples);
         for (int sample = 0; sample < samples; ++sample) {
             const float u = (static_cast<float>(sample) + 0.45F) /
                             static_cast<float>(samples);
-            const float fade = std::pow(u, 1.72F);
-            const float taper = 0.24F + 0.72F * std::pow(u, 0.72F);
-            const float sampleX = previous.screen.x + dx * u;
-            const float sampleY = previous.screen.y + dy * u;
+            const float fade = std::pow(u, 1.58F);
+            const float taper = 0.20F + 0.76F * std::pow(u, 0.74F);
+            const float bend = std::sin(kPi * u) * std::sin(curvePhase) * curveLength * curveGain;
+            const float shimmer = 0.88F + 0.12F * std::sin(u * 12.0F + curvePhase * 0.73F);
+            const float sampleX = previous.screen.x + dx * u + perpendicularX * bend;
+            const float sampleY = previous.screen.y + dy * u + perpendicularY * bend;
             const Sprite& tailSprite = selectSprite(std::max(0.55F, radiusPx * taper));
             addSprite(layer, sampleX, sampleY, tailSprite, color,
-                      intensity * trailGain * fade * 0.46F);
+                      intensity * trailGain * fade * shimmer * 0.36F);
         }
     };
 
@@ -354,36 +386,81 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             continue;
         }
 
-        cv::Vec3f color{0.98F, 0.68F, 0.36F};
-        float intensity = particle.brightness * 0.42F;
+        // Colours are BGR emission weights. Cool ink and smoke carry the
+        // volume; warm gold/vermilion is reserved for small energy cores and
+        // embers so dense overlap cannot converge on a solid white disc.
+        cv::Vec3f color{0.55F, 0.40F, 0.32F};
+        float intensity = particle.brightness * 0.25F;
         float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
         float trailSeconds = 0.0F;
         int trailSamples = 0;
-        switch (particle.state) {
-            case ParticleState::Gathered:
-                color = {0.50F, 0.82F, 1.00F};
-                intensity = particle.brightness * (0.40F + 0.36F * worldStats.charge);
-                radiusPx *= 1.00F + 0.26F * worldStats.charge;
-                trailSeconds = 0.060F;
-                trailSamples = 10;
+        float curveGain = 0.25F;
+        switch (particle.visualRole) {
+            case ParticleVisualRole::InkSmoke:
+                color = {0.55F, 0.40F, 0.32F};
+                intensity = particle.brightness * 0.25F;
                 break;
-            case ParticleState::Launched:
-                color = {0.40F, 0.76F, 1.00F};
-                intensity = particle.brightness * 0.74F;
-                radiusPx *= 1.10F;
-                trailSeconds = 0.112F;
+            case ParticleVisualRole::StarDust:
+                color = {0.92F, 0.70F, 0.42F};
+                intensity = particle.brightness * 0.37F;
+                break;
+            case ParticleVisualRole::WarmMote:
+                color = {0.28F, 0.52F, 0.95F};
+                intensity = particle.brightness * 0.42F;
+                break;
+            case ParticleVisualRole::EnergyCore:
+                color = {0.14F, 0.42F, 1.00F};
+                intensity = particle.brightness * (0.44F + 0.12F * worldStats.charge);
+                radiusPx *= 0.84F + 0.12F * worldStats.charge;
+                trailSeconds = 0.040F;
+                trailSamples = 8;
+                curveGain = 0.20F;
+                break;
+            case ParticleVisualRole::EnergyShell:
+                color = {0.90F, 0.64F, 0.44F};
+                intensity = particle.brightness * 0.44F;
+                trailSeconds = 0.046F;
+                trailSamples = 9;
+                curveGain = 0.45F;
+                break;
+            case ParticleVisualRole::EnergyRibbon:
+                color = {0.95F, 0.52F, 0.46F};
+                intensity = particle.brightness * 0.55F;
+                radiusPx *= 0.86F;
+                trailSeconds = 0.092F;
                 trailSamples = 14;
+                curveGain = 1.0F;
                 break;
-            case ParticleState::Exploding:
-                color = {0.98F, 0.66F, 0.33F};
-                intensity = particle.brightness * 0.62F;
-                radiusPx *= 1.04F;
-                trailSeconds = 0.082F;
-                trailSamples = 11;
+            case ParticleVisualRole::EnergyAura:
+                color = {0.68F, 0.48F, 0.40F};
+                intensity = particle.brightness * 0.24F;
+                radiusPx *= 1.22F;
+                trailSeconds = 0.052F;
+                trailSamples = 8;
+                curveGain = 0.72F;
                 break;
-            case ParticleState::Ambient:
-            default:
+            case ParticleVisualRole::InkPlume:
+                color = {0.72F, 0.55F, 0.42F};
+                intensity = particle.brightness * 0.32F;
+                radiusPx *= 1.16F;
+                trailSeconds = 0.070F;
+                trailSamples = 9;
+                curveGain = 0.85F;
                 break;
+            case ParticleVisualRole::Ember:
+                color = {0.16F, 0.40F, 1.00F};
+                intensity = particle.brightness * 0.58F;
+                radiusPx *= 0.82F;
+                trailSeconds = 0.108F;
+                trailSamples = 14;
+                curveGain = 0.38F;
+                break;
+        }
+        if (particle.state == ParticleState::Launched) {
+            intensity *= 0.94F;
+            radiusPx *= 1.04F;
+        } else if (particle.state == ParticleState::Gathered) {
+            trailSeconds *= 0.58F;
         }
 
         radiusPx = std::clamp(radiusPx, 0.52F, 12.0F * particleScale);
@@ -393,10 +470,20 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         if (particle.state != ParticleState::Ambient) {
             (behind ? backgroundBloomSource : foregroundBloomSource) = true;
         }
-        drawTrail(particle, current, radiusPx, intensity, trailSeconds, trailSamples,
-                  color, behind);
+        const int budgetedTrailSamples = trailSamples > 0
+                                              ? std::max(4, static_cast<int>(std::lround(
+                                                                static_cast<float>(trailSamples) *
+                                                                trailBudgetScale)))
+                                              : 0;
+        drawTrail(particle, current, radiusPx, intensity, trailSeconds, budgetedTrailSamples,
+                  color, behind, curveGain);
         addSprite(layer, current.screen.x, current.screen.y, selectSprite(radiusPx),
                   color, intensity);
+        if (particle.state != ParticleState::Ambient) {
+            cv::Mat& bloomLayer = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
+            addSprite(bloomLayer, current.screen.x, current.screen.y, selectSprite(radiusPx),
+                      color, intensity * 0.82F);
+        }
     }
     const int shockwaveBloom = drawShockwaves(foreground, background, world, occlusionActive);
     foregroundBloomSource = foregroundBloomSource || (shockwaveBloom & 1) != 0;
@@ -406,10 +493,10 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     foregroundBloomSource = foregroundBloomSource && bloomEnabled;
     backgroundBloomSource = backgroundBloomSource && bloomEnabled;
     if (foregroundBloomSource) {
-        addBloom(foreground, tuning.bloomStrength, foregroundGlow_);
+        addBloom(foregroundBloomBuffer_, tuning.bloomStrength, foregroundGlow_);
     }
     if (backgroundBloomSource) {
-        addBloom(background, tuning.bloomStrength, backgroundGlow_);
+        addBloom(backgroundBloomBuffer_, tuning.bloomStrength, backgroundGlow_);
     }
     const float inverse255 = 1.0F / 255.0F;
     const auto toneMap = [](float value) -> unsigned char {
