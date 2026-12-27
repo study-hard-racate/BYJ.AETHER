@@ -104,6 +104,9 @@ constexpr float kAmbientRadiusPx = 8.0F;
 // radiusPx is the outer support radius, never a half-width or a Gaussian sigma.
 // CPU and GPU both clamp to this minimum before rasterisation.
 constexpr float kMinSpriteRadiusPx = 1.0F;
+// Largest soft light the software sprite table can rasterise. Both backends
+// clamp glow radii to it so a wide burst halo keeps the same footprint.
+constexpr float kMaxSpriteRadiusPx = 128.0F;
 
 // Same radial kernel on both backends. A hollow layer remaps its remaining
 // radial interval to the solid kernel and eases in from the shared inner edge.

@@ -194,8 +194,9 @@ void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat
 }
 
 void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
-                                      const ParticleWorld& world, bool occlusionActive,
-                                      const VisualTuning& tuning) const {
+                                      const ParticleWorld& world,
+                                      const ParticleWorldStats& worldStats,
+                                      bool occlusionActive, const VisualTuning& tuning) const {
     const BallGroup& ball = world.ball();
     if (ball.phase == BallPhase::Inactive || foreground.empty()) {
         return;
@@ -205,7 +206,6 @@ void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
     if (!center.visible || center.depth <= 0.05F) {
         return;
     }
-    const ParticleWorldStats worldStats = world.stats();
     const float charge = ball.phase == BallPhase::Gathering ? worldStats.charge : 1.0F;
     const float focal = camera.focalLength(foreground.rows);
     const float coreWorld = 0.098F * std::clamp(tuning.orbSizeScale, 0.50F, 1.80F) *
@@ -215,25 +215,31 @@ void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
                            (1.0F + 0.18F * worldStats.impactPulse);
     const bool behind = occlusionActive && camera.worldToCameraRotated(ball.center)[2] < 0.0F;
     cv::Mat& layer = behind ? background : foreground;
+    const bool bloomEnabled = tuning.bloomStrength > 0.002F;
     cv::Mat& bloomLayer = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
     for (std::size_t i = 0; i < look::kGatherGlowCount; ++i) {
         const look::GlowLayer& glow = look::kGatherGlow[i];
         const float energy = glow.energy * glowGain * (0.55F + 0.45F * charge);
         const Sprite& sprite = selectSprite(
-            std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale),
+            std::min(look::kMaxSpriteRadiusPx,
+                     std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale)),
             glow.innerRatio > 0.0F);
         addSprite(layer, center.screen.x, center.screen.y, sprite, glow.color.vec(), energy);
-        addSprite(bloomLayer, center.screen.x, center.screen.y, sprite, glow.color.vec(),
-                  energy * 0.9F);
+        if (bloomEnabled) {
+            addSprite(bloomLayer, center.screen.x, center.screen.y, sprite, glow.color.vec(),
+                      energy * 0.9F);
+        }
     }
 }
 
 int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
-                                     const ParticleWorld& world, bool occlusionActive,
-                                     const VisualTuning& tuning) const {
+                                     const ParticleWorld& world,
+                                     const ParticleWorldStats& worldStats,
+                                     bool occlusionActive, const VisualTuning& tuning) const {
     const Camera3D& camera = world.camera();
     const float focal = camera.focalLength(foreground.rows);
     const float impactGain = std::clamp(tuning.impactStrength, 0.0F, 1.80F);
+    const bool bloomEnabled = tuning.bloomStrength > 0.002F;
     int bloomSources = 0;
     for (const Shockwave& shockwave : world.shockwaves()) {
         if (!shockwave.active || shockwave.lifetimeSec <= 0.0F || foreground.empty()) {
@@ -252,15 +258,31 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             continue;
         }
         bloomSources |= behind ? 2 : 1;
-        // Soft band: three concentric anti-aliased strokes accumulated by max,
-        // so the rim fades outward instead of ending on a hard one-pixel edge.
         if (ringMask_.size() != foreground.size() || ringMask_.type() != CV_8UC1) {
             ringMask_.create(foreground.size(), CV_8UC1);
             ringStrokeMask_.create(foreground.size(), CV_8UC1);
         }
-        ringMask_.setTo(cv::Scalar::all(0));
         const float strokeWidth[3]{1.0F, 3.6F, 8.0F};
         const float strokeAlpha[3]{1.0F, 0.42F, 0.17F};
+        const float radiusPx = radius * focal / center.depth;
+        // Only the annulus is touched: the mask, the max-blend and the pixel
+        // list all live inside this ROI instead of the whole frame.
+        const int padding = static_cast<int>(std::ceil(strokeWidth[2] * 0.5F)) + 3;
+        const int extent = static_cast<int>(std::ceil(radiusPx)) + padding;
+        const cv::Rect roi(std::max(0, static_cast<int>(center.screen.x) - extent),
+                           std::max(0, static_cast<int>(center.screen.y) - extent),
+                           0, 0);
+        const int roiRight = std::min(foreground.cols,
+                                      static_cast<int>(center.screen.x) + extent + 1);
+        const int roiBottom = std::min(foreground.rows,
+                                       static_cast<int>(center.screen.y) + extent + 1);
+        const cv::Rect region(roi.x, roi.y, roiRight - roi.x, roiBottom - roi.y);
+        if (region.width <= 0 || region.height <= 0) {
+            continue;
+        }
+        cv::Mat maskRoi = ringMask_(region);
+        cv::Mat strokeRoi = ringStrokeMask_(region);
+        maskRoi.setTo(cv::Scalar::all(0));
         for (int stroke = 0; stroke < 3; ++stroke) {
             std::vector<cv::Point> points;
             points.reserve(49);
@@ -278,50 +300,132 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
                     points.clear();
                     break;
                 }
-                points.emplace_back(static_cast<int>(std::lround(projected.screen.x)),
-                                    static_cast<int>(std::lround(projected.screen.y)));
+                points.emplace_back(static_cast<int>(std::lround(projected.screen.x)) - region.x,
+                                    static_cast<int>(std::lround(projected.screen.y)) - region.y);
             }
             if (points.size() < 2) {
                 continue;
             }
-            ringStrokeMask_.setTo(cv::Scalar::all(0));
-            cv::polylines(ringStrokeMask_, points, false,
+            strokeRoi.setTo(cv::Scalar::all(0));
+            cv::polylines(strokeRoi, points, false,
                           cv::Scalar(std::clamp(255.0F * strokeAlpha[stroke], 0.0F, 255.0F)),
                           std::max(1, static_cast<int>(std::lround(strokeWidth[stroke]))),
                           cv::LINE_AA);
-            cv::max(ringMask_, ringStrokeMask_, ringMask_);
+            cv::max(maskRoi, strokeRoi, maskRoi);
         }
-        std::vector<cv::Point> activePixels;
-        cv::findNonZero(ringMask_, activePixels);
+        cv::findNonZero(maskRoi, activeRingPixels_);
         const cv::Vec3f coreColor = look::kShockwaveCoreColor.vec();
         const cv::Vec3f haloColor = look::kShockwaveHaloColor.vec();
-        for (const cv::Point& point : activePixels) {
-            const float alpha = static_cast<float>(ringMask_.at<unsigned char>(point)) / 255.0F;
+        for (const cv::Point& point : activeRingPixels_) {
+            const float alpha = static_cast<float>(maskRoi.at<unsigned char>(point)) / 255.0F;
             const float soft = std::pow(alpha, 0.75F);
             const cv::Vec3f color = coreColor * soft + haloColor * (1.0F - soft);
-            float* pixel = target.ptr<float>(point.y) + point.x * 3;
+            float* pixel = target.ptr<float>(point.y + region.y) + (point.x + region.x) * 3;
             const float energy = soft * fade * look::kShockwaveCoreEnergy * impactGain;
             pixel[0] = std::min(kMaxEmission, pixel[0] + color[0] * energy);
             pixel[1] = std::min(kMaxEmission, pixel[1] + color[1] * energy);
             pixel[2] = std::min(kMaxEmission, pixel[2] + color[2] * energy);
         }
         // Burst flash: the release point itself lights up for a few frames.
-        const float flashGain = std::clamp(world.stats().impactPulse, 0.0F, 1.0F) *
+        const float flashGain = std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
                                 (0.6F + 0.4F * shockwave.strength) * impactGain;
         if (flashGain > 0.005F) {
             const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
             for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
                 const look::GlowLayer& glow = look::kImpactGlow[i];
-                const Sprite& sprite = selectSprite(
-                    std::max(look::kMinSpriteRadiusPx, flashRadius * glow.radiusScale));
+                const Sprite& sprite = selectSprite(std::min(
+                    look::kMaxSpriteRadiusPx,
+                    std::max(look::kMinSpriteRadiusPx, flashRadius * glow.radiusScale)));
                 addSprite(target, center.screen.x, center.screen.y, sprite, glow.color.vec(),
                           glow.energy * flashGain);
-                addSprite(bloomTarget, center.screen.x, center.screen.y, sprite,
-                          glow.color.vec(), glow.energy * flashGain);
+                if (bloomEnabled) {
+                    addSprite(bloomTarget, center.screen.x, center.screen.y, sprite,
+                              glow.color.vec(), glow.energy * flashGain);
+                }
             }
         }
     }
     return bloomSources;
+}
+
+void SoftwareRenderer::clearEmissionBuffers(bool includeBloom) const {
+    cv::Mat* buffers[4] = {
+        &foregroundBuffer_, &backgroundBuffer_,
+        includeBloom ? &foregroundBloomBuffer_ : nullptr,
+        includeBloom ? &backgroundBloomBuffer_ : nullptr,
+    };
+    cv::parallel_for_(cv::Range(0, 4), [&](const cv::Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            if (buffers[i] != nullptr) {
+                buffers[i]->setTo(cv::Scalar::all(0.0));
+            }
+        }
+    });
+}
+
+void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
+                                      bool backgroundBloom, const cv::Mat* personAlpha,
+                                      float impactPulse) const {
+    const float inverse255 = 1.0F / 255.0F;
+    // A short exposure lift on top of the bloom pulse: both backends apply the
+    // same curve so a burst matches across CPU and GPU.
+    const float pulseGain = 1.0F + 0.12F * impactPulse;
+    const auto toneMap = [](float value) -> float {
+        if (value > 0.88F) {
+            const float over = (value - 0.88F) / 0.12F;
+            value = 0.88F + 0.12F * (over / (1.0F + over));
+        }
+        return value;
+    };
+    cv::parallel_for_(cv::Range(0, bgrImage.rows), [&](const cv::Range& range) {
+        for (int y = range.start; y < range.end; ++y) {
+            const float* fgEmission = foregroundBuffer_.ptr<float>(y);
+            const float* bgEmission = backgroundBuffer_.ptr<float>(y);
+            const float* fgBloom = foregroundBloom ? foregroundGlow_.ptr<float>(y) : nullptr;
+            const float* bgBloom = backgroundBloom ? backgroundGlow_.ptr<float>(y) : nullptr;
+            const float* maskRow = personAlpha != nullptr ? personAlpha->ptr<float>(y) : nullptr;
+            unsigned char* cameraAndOutputRow = bgrImage.ptr<unsigned char>(y);
+            for (int x = 0; x < bgrImage.cols; ++x) {
+                const float backgroundVisibility = maskRow != nullptr ? 1.0F - maskRow[x] : 1.0F;
+                const int offset = x * 3;
+                const float fg0 = fgEmission[offset] +
+                                  (fgBloom != nullptr ? fgBloom[offset] : 0.0F);
+                const float fg1 = fgEmission[offset + 1] +
+                                  (fgBloom != nullptr ? fgBloom[offset + 1] : 0.0F);
+                const float fg2 = fgEmission[offset + 2] +
+                                  (fgBloom != nullptr ? fgBloom[offset + 2] : 0.0F);
+                const float bg0 = (bgEmission[offset] +
+                                   (bgBloom != nullptr ? bgBloom[offset] : 0.0F)) *
+                                  backgroundVisibility;
+                const float bg1 = (bgEmission[offset + 1] +
+                                   (bgBloom != nullptr ? bgBloom[offset + 1] : 0.0F)) *
+                                  backgroundVisibility;
+                const float bg2 = (bgEmission[offset + 2] +
+                                   (bgBloom != nullptr ? bgBloom[offset + 2] : 0.0F)) *
+                                  backgroundVisibility;
+                const float value0 =
+                    static_cast<float>(cameraAndOutputRow[offset]) * inverse255 +
+                    (fg0 + bg0) * look::kCompositeGain;
+                const float value1 =
+                    static_cast<float>(cameraAndOutputRow[offset + 1]) * inverse255 +
+                    (fg1 + bg1) * look::kCompositeGain;
+                const float value2 =
+                    static_cast<float>(cameraAndOutputRow[offset + 2]) * inverse255 +
+                    (fg2 + bg2) * look::kCompositeGain;
+                // Tone-map the maximum channel and scale RGB uniformly.
+                // Independent per-channel shoulders bleach a warm core to white.
+                const float peak = std::max({value0, value1, value2});
+                const float hueScale = peak > 0.88F ? toneMap(peak) / peak : 1.0F;
+                const float gain = hueScale * pulseGain;
+                cameraAndOutputRow[offset] = static_cast<unsigned char>(
+                    std::clamp(value0 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
+                cameraAndOutputRow[offset + 1] = static_cast<unsigned char>(
+                    std::clamp(value1 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
+                cameraAndOutputRow[offset + 2] = static_cast<unsigned char>(
+                    std::clamp(value2 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
+            }
+        }
+    });
 }
 
 void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world) const {
@@ -386,10 +490,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         foregroundGlow_.create(bgrImage.size(), CV_32FC3);
         backgroundGlow_.create(bgrImage.size(), CV_32FC3);
     }
-    foregroundBuffer_.setTo(cv::Scalar::all(0.0));
-    backgroundBuffer_.setTo(cv::Scalar::all(0.0));
-    foregroundBloomBuffer_.setTo(cv::Scalar::all(0.0));
-    backgroundBloomBuffer_.setTo(cv::Scalar::all(0.0));
+    const bool bloomEnabled = tuning.bloomStrength > 0.002F;
+    clearEmissionBuffers(bloomEnabled);
     cv::Mat& foreground = foregroundBuffer_;
     cv::Mat& background = backgroundBuffer_;
     bool foregroundBloomSource = false;
@@ -502,19 +604,18 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                   color, behind, curveGain, vortex);
         addSprite(layer, current.screen.x, current.screen.y, selectSprite(radiusPx),
                   color, intensity);
-        if (style.emissive) {
+        if (style.emissive && bloomEnabled) {
             cv::Mat& bloomLayer = behind ? backgroundBloomBuffer_ : foregroundBloomBuffer_;
             addSprite(bloomLayer, current.screen.x, current.screen.y, selectSprite(radiusPx),
                       color, intensity);
         }
     }
-    drawGatherGlow(foreground, background, world, occlusionActive, tuning);
-    const int shockwaveBloom = drawShockwaves(foreground, background, world, occlusionActive,
-                                              tuning);
+    drawGatherGlow(foreground, background, world, worldStats, occlusionActive, tuning);
+    const int shockwaveBloom = drawShockwaves(foreground, background, world, worldStats,
+                                              occlusionActive, tuning);
     foregroundBloomSource = foregroundBloomSource || (shockwaveBloom & 1) != 0;
     backgroundBloomSource = backgroundBloomSource || (shockwaveBloom & 2) != 0;
 
-    const bool bloomEnabled = tuning.bloomStrength > 0.002F;
     foregroundBloomSource = foregroundBloomSource && bloomEnabled;
     backgroundBloomSource = backgroundBloomSource && bloomEnabled;
     if (foregroundBloomSource) {
@@ -523,62 +624,9 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     if (backgroundBloomSource) {
         addBloom(backgroundBloomBuffer_, tuning.bloomStrength, backgroundGlow_);
     }
-    const float inverse255 = 1.0F / 255.0F;
-    const float impactPulse = std::clamp(worldStats.impactPulse, 0.0F, 1.0F);
-    // A short exposure lift on top of the bloom pulse: both backends apply the
-    // same curve so a burst matches across CPU and GPU.
-    const float pulseGain = 1.0F + 0.12F * impactPulse;
-    const auto toneMap = [](float value) -> float {
-        if (value > 0.88F) {
-            const float over = (value - 0.88F) / 0.12F;
-            value = 0.88F + 0.12F * (over / (1.0F + over));
-        }
-        return value;
-    };
-    for (int y = 0; y < bgrImage.rows; ++y) {
-        const float* fgEmission = foreground.ptr<float>(y);
-        const float* bgEmission = background.ptr<float>(y);
-        const float* fgBloom = foregroundBloomSource ? foregroundGlow_.ptr<float>(y) : nullptr;
-        const float* bgBloom = backgroundBloomSource ? backgroundGlow_.ptr<float>(y) : nullptr;
-        const float* maskRow = occlusionActive ? personAlpha.ptr<float>(y) : nullptr;
-        unsigned char* cameraAndOutputRow = bgrImage.ptr<unsigned char>(y);
-        for (int x = 0; x < bgrImage.cols; ++x) {
-            const float backgroundVisibility = maskRow != nullptr ? 1.0F - maskRow[x] : 1.0F;
-            const int offset = x * 3;
-            const float fg0 = fgEmission[offset] +
-                              (fgBloom != nullptr ? fgBloom[offset] : 0.0F);
-            const float fg1 = fgEmission[offset + 1] +
-                              (fgBloom != nullptr ? fgBloom[offset + 1] : 0.0F);
-            const float fg2 = fgEmission[offset + 2] +
-                              (fgBloom != nullptr ? fgBloom[offset + 2] : 0.0F);
-            const float bg0 = (bgEmission[offset] +
-                               (bgBloom != nullptr ? bgBloom[offset] : 0.0F)) *
-                              backgroundVisibility;
-            const float bg1 = (bgEmission[offset + 1] +
-                               (bgBloom != nullptr ? bgBloom[offset + 1] : 0.0F)) *
-                              backgroundVisibility;
-            const float bg2 = (bgEmission[offset + 2] +
-                               (bgBloom != nullptr ? bgBloom[offset + 2] : 0.0F)) *
-                              backgroundVisibility;
-            const float value0 = static_cast<float>(cameraAndOutputRow[offset]) * inverse255 +
-                                 (fg0 + bg0) * look::kCompositeGain;
-            const float value1 = static_cast<float>(cameraAndOutputRow[offset + 1]) * inverse255 +
-                                 (fg1 + bg1) * look::kCompositeGain;
-            const float value2 = static_cast<float>(cameraAndOutputRow[offset + 2]) * inverse255 +
-                                 (fg2 + bg2) * look::kCompositeGain;
-            // Tone-map the maximum channel and scale RGB uniformly. Independent
-            // per-channel shoulders bleach a saturated warm core to white.
-            const float peak = std::max({value0, value1, value2});
-            const float hueScale = peak > 0.88F ? toneMap(peak) / peak : 1.0F;
-            const float gain = hueScale * pulseGain;
-            cameraAndOutputRow[offset] = static_cast<unsigned char>(
-                std::clamp(value0 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
-            cameraAndOutputRow[offset + 1] = static_cast<unsigned char>(
-                std::clamp(value1 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
-            cameraAndOutputRow[offset + 2] = static_cast<unsigned char>(
-                std::clamp(value2 * gain, 0.0F, 1.0F) * 255.0F + 0.5F);
-        }
-    }
+    compositeFrame(bgrImage, foregroundBloomSource, backgroundBloomSource,
+                   occlusionActive ? &personAlpha : nullptr,
+                   std::clamp(worldStats.impactPulse, 0.0F, 1.0F));
 }
 
 }  // namespace aether::particles

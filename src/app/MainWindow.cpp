@@ -93,7 +93,8 @@ particles::VisualTuning readVisualTuning() {
         settings.value(QStringLiteral("renderer/backend"),
                        static_cast<int>(tuning.rendererBackend)).toInt(),
         0, 2));
-    return tuning;
+    // A hand-edited ini can contain "nan" or "inf"; fall back to defaults there.
+    return particles::sanitizeVisualTuning(tuning);
 }
 
 gesture::HandPosture postureForControlCode(int code) {

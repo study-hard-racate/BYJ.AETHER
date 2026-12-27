@@ -40,12 +40,18 @@ private:
     // Bright core, cool shell and wide haze drawn straight into the HDR layers
     // so the gathered nebula has a light source instead of only orbiting dots.
     void drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
-                        const ParticleWorld& world, bool occlusionActive,
-                        const VisualTuning& tuning) const;
+                        const ParticleWorld& world, const ParticleWorldStats& worldStats,
+                        bool occlusionActive, const VisualTuning& tuning) const;
     // Returns bit 0 when foreground bloom was written and bit 1 for background.
     int drawShockwaves(cv::Mat& foreground, cv::Mat& background,
-                       const ParticleWorld& world, bool occlusionActive,
-                       const VisualTuning& tuning) const;
+                       const ParticleWorld& world, const ParticleWorldStats& worldStats,
+                       bool occlusionActive, const VisualTuning& tuning) const;
+    // Row-band parallel clears and composite: the two full-frame passes that
+    // dominate the software frame budget while gathering.
+    void clearEmissionBuffers(bool includeBloom) const;
+    void compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
+                        bool backgroundBloom, const cv::Mat* personAlpha,
+                        float impactPulse) const;
 
     std::vector<Sprite> sprites_;
     std::vector<Sprite> shellSprites_;
@@ -57,6 +63,9 @@ private:
     mutable cv::Mat backgroundGlow_;
     mutable cv::Mat ringMask_;
     mutable cv::Mat ringStrokeMask_;
+    // Reused across frames: the shockwave only touches a small ROI, so the
+    // pixel list never has to be reallocated per burst.
+    mutable std::vector<cv::Point> activeRingPixels_;
     mutable cv::Mat bloomQuarter_;
     mutable cv::Mat bloomTight_;
     mutable cv::Mat bloomEighth_;

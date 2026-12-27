@@ -177,3 +177,64 @@ CPU 后端仍保持 51 fps 以上，默认 GPU 后端开销基本不变（含回
 - 同帧双后端：基准在不推进 `ParticleWorld` 的情况下先后生成 CPU/GPU 参考帧。ambient/gather/explode 的 9×9 模糊平均绝对差分别为 0.44/0.96/2.58（0～255），聚集中心白像素均为 0%，暖像素分别为 34.29%/37.40%（CPU/GPU）。CTest 另以固定种子和 60/120/4 固定步覆盖三态、双带冲击波、impactPulse 衰减及 QSettings 重载。
 - 性能复测（同机 i7-13700H / RTX 4060 Laptop / 1280×720）：CPU ambient/gather/explode 均值从上一轮 1.39/18.74/19.43 ms 变为 1.35/18.16/15.55 ms；GPU p95 为 3.06/3.06/3.14 ms。环境 CPU 回到 1～2 ms 目标，聚集仍主要受拖尾采样与 bloom 固定成本限制。
 - 回归保护：人物全遮挡、软遮罩、前景可见和肤色/曝光相关既有测试均通过。仓库现有真人素材为手部/手势图片，没有可用于验证近景光斑或曝光脉冲对面部影响的正面人像，因此本轮未做真实人脸实图验证。
+
+## 13. v0.3.1 P1 性能、双端收敛与健壮性
+
+### 13.1 软件路径剖析（1280×720，4100 粒，gather）
+
+用 `AETHER_PROFILE=1` 的临时插桩把单帧拆成五段，插桩本身约 0.5 ms，已从最终数字中剔除：
+
+| 阶段 | 优化前 | 优化后 | 说明 |
+| --- | --- | --- | --- |
+| 清屏 | 3.4 ms | 1.5 ms | 四张全帧 HDR 缓冲；改行带并行并按 Bloom 开关裁剪 |
+| 拖尾采样 | 1.0 ms | 1.0 ms | 非瓶颈，未降采样数 |
+| 精灵本体 | 1.9 ms | 1.6 ms | 保持原能量与半径 |
+| Bloom | 4.1 ms | 3.8 ms | 只去掉关闭时的空写入 |
+| 合成 | 6.5 ms | 1.1 ms | 逐像素 tone map 改为行带并行 |
+
+结论：P0 之后 CPU 的瓶颈是清屏与合成两次全帧遍历，而不是拖尾。通过并行化这两段即可拿回大部分预算，无需降低画质参数。
+
+### 13.2 具体改动
+
+- `clearEmissionBuffers`：4 张 HDR 缓冲用 `cv::parallel_for_` 分行带清零，`bloomStrength ≤ 0.002` 时只清前景/后景两张。
+- `compositeFrame`：整幅合成放进 `cv::parallel_for_`，逐行处理；tone map 与脉冲曲线逐字保留，输出与优化前一致。
+- 冲击波 ROI：只在环带外接矩形内清掩码、画三段描边、做 `cv::max`、`findNonZero`，像素列表 `activeRingPixels_` 跨帧复用，不再全帧清零和全帧扫描。
+- `world.stats()` 由 `render` 计算一次后传入 `drawGatherGlow` / `drawShockwaves`，去掉每帧重复构造。
+- `bloomStrength ≤ 0.002` 时连 Bloom 源缓冲的写入也跳过，不再只是跳过卷积。
+
+### 13.3 性能复测（同机 i7-13700H / RTX 4060 Laptop / 1280×720）
+
+| 场景 | CPU 均值 前 → 后 | CPU P95 后 | GPU P95 前 → 后 |
+| --- | --- | --- | --- |
+| ambient | 1.35 → 1.12 ms | 1.37 ms | 3.06 → 2.63 ms |
+| gather | 18.16 → 9.78 ms | 12.75 ms | 3.06 → 2.67 ms |
+| explode | 15.55 → 8.12 ms | 10.90 ms | 3.14 → 2.78 ms |
+| launch + burst | 17.54 → 8.33 ms | 10.42 ms | — |
+
+gather 达到 ≤13.65 ms 的目标，其余场景全部前进，没有靠降低半径、拖尾或 Bloom 强度换性能（相关参数本轮未修改）。
+
+### 13.4 爆炸中心双端收敛
+
+根因：CPU 的柔光精灵表最大支持半径 128 px，超出的宽幅冲击闪光会被截断；GPU 按 `flashRadius × radiusScale` 直接绘制，没有上界，2.6R 的冷色外圈可以铺到 216 px，因此爆炸中心的白像素面积明显更大。
+
+修法：引入共享常量 `look::kMaxSpriteRadiusPx = 128`，两端在同一处夹紧（CPU 的 selectSprite 本来就会落到最大档，GPU 显式夹紧），保证同一个闪光半径在两端得到同样的覆盖面积。
+
+| 指标 | 修复前 CPU / GPU | 修复后 CPU / GPU |
+| --- | --- | --- |
+| 中心 r=20 白像素 | 8.51% / 18.54% | 8.51% / 9.39%（差 0.88 个百分点） |
+| 同帧模糊平均绝对差 | 2.58 | 1.99 |
+
+ambient 0.437、gather 0.96 与 P0 结束时一致，未回退。
+
+### 13.5 健壮性
+
+- `VisualTuning` 新增 `sanitizeVisualTuning`：所有浮点参数做 `isfinite` 检查与范围夹紧，非法值回落到默认；`VisionWorker::setVisualTuning`（面板/IPC 入口）与 `MainWindow::loadVisualTuning`（配置文件入口）都在边界调用，避免 NaN 污染半径与合成。
+- GPU 实例 `push_back` 全部加上 `kMaxParticleInstances` / `kMaxRingInstances` 上界判断，爆炸闪光与聚集光晕不再有任何越界写入的风险。
+- 删除从未被调用的 `buildBloom`、`PSDownsample`/`PSBlur` 着色器编译、三级离屏 Bloom 目标与 `runFullscreen` 死代码。
+- 版本号统一为 0.3.1（`CMakeLists.txt`、`main.cpp`、README 打包示例）。
+
+### 13.6 验收
+
+- Release 全目标构建通过；CTest **19／19 通过**（5.4 s）。
+- 同帧 CPU/GPU 三态截图存于 `outputs/visual/p1_after/`（`01_ambient`、`02_gather`、`03_explode` 各含 `_cpu` 与 `_gpu` 两张）。
+- 仍存的限制：`gather` CPU P95 12.75 ms 接近目标上限；Bloom 卷积仍占 3.8 ms，是下一步若要继续压缩的主要对象；爆炸中心白像素双端已收敛到 1 个百分点内，但两组图的 Bloom 采样模型不同（CPU 金字塔 vs GPU 32 抽头），只在平均亮度与模糊结构上等价。

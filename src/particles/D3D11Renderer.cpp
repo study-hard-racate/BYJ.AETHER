@@ -523,8 +523,6 @@ struct D3D11Renderer::Impl {
     ComPtr<ID3D11PixelShader> ringPs;
     ComPtr<ID3D11PixelShader> ringPsDual;
     ComPtr<ID3D11VertexShader> fullscreenVs;
-    ComPtr<ID3D11PixelShader> downsamplePs;
-    ComPtr<ID3D11PixelShader> blurPs;
     ComPtr<ID3D11PixelShader> finalPs;
     ComPtr<ID3D11InputLayout> spriteLayout;
     ComPtr<ID3D11InputLayout> ribbonLayout;
@@ -551,9 +549,6 @@ struct D3D11Renderer::Impl {
     Target background;
     Target backgroundBloomSource;
     Target finalTarget;
-    std::array<Target, 3> foregroundBloom;
-    std::array<Target, 3> backgroundBloom;
-    std::array<Target, 3> bloomTemp;
     ComPtr<ID3D11Texture2D> staging;
     cv::Mat cameraBgra;
     std::vector<float> zeroMask;
@@ -631,9 +626,6 @@ struct D3D11Renderer::Impl {
         background = {};
         backgroundBloomSource = {};
         finalTarget = {};
-        for (Target& target : foregroundBloom) target = {};
-        for (Target& target : backgroundBloom) target = {};
-        for (Target& target : bloomTemp) target = {};
         staging.Reset();
         if (!createColorTarget(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, camera, outputError) ||
             !createColorTarget(width, height, DXGI_FORMAT_R32_FLOAT, mask, outputError) ||
@@ -643,20 +635,6 @@ struct D3D11Renderer::Impl {
             !createColorTarget(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, backgroundBloomSource, outputError) ||
             !createColorTarget(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, finalTarget, outputError)) {
             return false;
-        }
-        int levelWidth = std::max(1, (width + 3) / 4);
-        int levelHeight = std::max(1, (height + 3) / 4);
-        for (int level = 0; level < 3; ++level) {
-            if (!createColorTarget(levelWidth, levelHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                   foregroundBloom[static_cast<std::size_t>(level)], outputError) ||
-                !createColorTarget(levelWidth, levelHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                   backgroundBloom[static_cast<std::size_t>(level)], outputError) ||
-                !createColorTarget(levelWidth, levelHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                   bloomTemp[static_cast<std::size_t>(level)], outputError)) {
-                return false;
-            }
-            levelWidth = std::max(1, levelWidth / 2);
-            levelHeight = std::max(1, levelHeight / 2);
         }
         D3D11_TEXTURE2D_DESC stagingDesc{};
         stagingDesc.Width = static_cast<UINT>(width);
@@ -794,12 +772,6 @@ struct D3D11Renderer::Impl {
         if (!shader("VSFullscreen", "vs_5_0", bytecode) ||
             FAILED(device->CreateVertexShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
                                               nullptr, &fullscreenVs)) ||
-            !shader("PSDownsample", "ps_5_0", bytecode) ||
-            FAILED(device->CreatePixelShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
-                                             nullptr, &downsamplePs)) ||
-            !shader("PSBlur", "ps_5_0", bytecode) ||
-            FAILED(device->CreatePixelShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
-                                             nullptr, &blurPs)) ||
             !shader("PSFinal", "ps_5_0", bytecode) ||
             FAILED(device->CreatePixelShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
                                              nullptr, &finalPs))) return false;
@@ -865,9 +837,6 @@ struct D3D11Renderer::Impl {
     void cleanupTargets() {
         camera = {}; mask = {}; foreground = {}; foregroundBloomSource = {};
         background = {}; backgroundBloomSource = {}; finalTarget = {};
-        for (Target& target : foregroundBloom) target = {};
-        for (Target& target : backgroundBloom) target = {};
-        for (Target& target : bloomTemp) target = {};
         staging.Reset();
     }
 
@@ -876,8 +845,8 @@ struct D3D11Renderer::Impl {
         initialized = false;
         device.Reset(); context.Reset();
         spriteVs.Reset(); spritePs.Reset(); spritePsDual.Reset(); ribbonVs.Reset(); ribbonPs.Reset(); ribbonPsDual.Reset();
-        ringVs.Reset(); ringPs.Reset(); ringPsDual.Reset(); fullscreenVs.Reset(); downsamplePs.Reset();
-        blurPs.Reset(); finalPs.Reset(); spriteLayout.Reset(); ribbonLayout.Reset();
+        ringVs.Reset(); ringPs.Reset(); ringPsDual.Reset(); fullscreenVs.Reset();
+        finalPs.Reset(); spriteLayout.Reset(); ribbonLayout.Reset();
         ringLayout.Reset(); quadBuffer.Reset(); frameConstants.Reset(); rasterizer.Reset();
         additiveBlend.Reset(); linearSampler.Reset(); fgAmbientBuffer.Reset();
         fgEnergyBuffer.Reset(); bgAmbientBuffer.Reset(); bgEnergyBuffer.Reset();
@@ -924,46 +893,7 @@ struct D3D11Renderer::Impl {
         setQuadAndInstanceBuffer(buffer, stride);
         context->DrawInstanced(6, static_cast<UINT>(values.size()), 0, 0);
     }
-
-    bool runFullscreen(ID3D11PixelShader* shader, ID3D11ShaderResourceView* source,
-                       ID3D11RenderTargetView* target, int width, int height,
-                       float dx = 0.0F, float dy = 0.0F, float bloomStrength = 0.0F) {
-        updateConstants(static_cast<float>(width), static_cast<float>(height), dx, dy, bloomStrength);
-        ID3D11ShaderResourceView* views[1]{source};
-        context->PSSetShaderResources(0, 1, views);
-        ID3D11RenderTargetView* targets[1]{target};
-        context->OMSetRenderTargets(1, targets, nullptr);
-        context->VSSetShader(fullscreenVs.Get(), nullptr, 0);
-        context->PSSetShader(shader, nullptr, 0);
-        context->IASetInputLayout(nullptr);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        D3D11_VIEWPORT viewport{};
-        viewport.Width = static_cast<float>(width);
-        viewport.Height = static_cast<float>(height);
-        viewport.MaxDepth = 1.0F;
-        context->RSSetViewports(1, &viewport);
-        context->Draw(3, 0);
-        ID3D11ShaderResourceView* nullView[1]{nullptr};
-        context->PSSetShaderResources(0, 1, nullView);
-        return true;
-    }
-
-    bool buildBloom(ID3D11ShaderResourceView* source, std::array<Target, 3>& levels) {
-        ID3D11ShaderResourceView* input = source;
-        for (int i = 0; i < 3; ++i) {
-            Target& level = levels[static_cast<std::size_t>(i)];
-            Target& temporary = bloomTemp[static_cast<std::size_t>(i)];
-            if (!runFullscreen(downsamplePs.Get(), input, level.rtv.Get(), level.width, level.height)) return false;
-            input = level.srv.Get();
-            if (!runFullscreen(blurPs.Get(), level.srv.Get(), temporary.rtv.Get(),
-                               level.width, level.height, 1.0F, 0.0F)) return false;
-            if (!runFullscreen(blurPs.Get(), temporary.srv.Get(), level.rtv.Get(),
-                               level.width, level.height, 0.0F, 1.0F)) return false;
-        }
-        return true;
-    }
 };
-
 D3D11Renderer::D3D11Renderer() : impl_(std::make_unique<Impl>()) {}
 D3D11Renderer::~D3D11Renderer() { shutdown(); }
 
@@ -1132,9 +1062,11 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             std::vector<SpriteInstance>& flash = behind ? bgEnergy : fgEnergy;
             for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
                 const look::GlowLayer& glow = look::kImpactGlow[i];
-                flash.push_back(makeSprite(center.screen.x, center.screen.y,
-                                           std::max(look::kMinSpriteRadiusPx,
-                                                    flashRadius * glow.radiusScale),
+                if (flash.size() >= static_cast<std::size_t>(kMaxParticleInstances)) break;
+                const float radius = std::min(
+                    look::kMaxSpriteRadiusPx,
+                    std::max(look::kMinSpriteRadiusPx, flashRadius * glow.radiusScale));
+                flash.push_back(makeSprite(center.screen.x, center.screen.y, radius,
                                            glow.energy * flashGain, glow.color.vec()));
             }
         }
@@ -1154,9 +1086,12 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             std::vector<SpriteInstance>& glowTarget = behind ? bgEnergy : fgEnergy;
             for (std::size_t i = 0; i < look::kGatherGlowCount; ++i) {
                 const look::GlowLayer& glow = look::kGatherGlow[i];
+                if (glowTarget.size() >= static_cast<std::size_t>(kMaxParticleInstances)) break;
+                const float radius = std::min(
+                    look::kMaxSpriteRadiusPx,
+                    std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale));
                 glowTarget.push_back(makeSprite(
-                    center.screen.x, center.screen.y,
-                    std::max(look::kMinSpriteRadiusPx, corePx * glow.radiusScale),
+                    center.screen.x, center.screen.y, radius,
                     glow.energy * glowGain * (0.55F + 0.45F * charge), glow.color.vec(),
                     glow.innerRatio));
             }

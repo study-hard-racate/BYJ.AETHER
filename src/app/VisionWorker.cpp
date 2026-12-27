@@ -220,7 +220,9 @@ void VisionWorker::nudgeCamera(float deltaYawRad, float deltaPitchRad) {
     }
 }
 
-void VisionWorker::setVisualTuning(const particles::VisualTuning& tuning) {
+void VisionWorker::setVisualTuning(const particles::VisualTuning& requested) {
+    // Boundary check: NaN would pass through std::clamp and poison every radius.
+    const particles::VisualTuning tuning = particles::sanitizeVisualTuning(requested);
     tuningDensity_.store(std::clamp(tuning.densityScale, 0.20F, 2.00F),
                          std::memory_order_relaxed);
     tuningOrbSize_.store(std::clamp(tuning.orbSizeScale, 0.50F, 1.80F),

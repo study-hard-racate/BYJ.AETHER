@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -RunProbe
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -NoZip
-# 去掉 -NoZip 同时生成 dist\AETHER-0.3.0-win64.zip
+# 去掉 -NoZip 同时生成 dist\AETHER-0.3.1-win64.zip
 ```
 
 ## 验证摄像头和模型
@@ -141,6 +141,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -NoZip
 - **GPU 优先、CPU 完整保留**：`D3D11Renderer` 实例化粒子与 Ring，一次上传当前帧快照后在 GPU 上完成前景/后景 HDR、只读发光源的软 Bloom、视频曝光和最终色调映射；回读仍走既有 `QImage`/Qt 边界。`自动` 初始化失败或运行中失败时只回退一次到 CPU；选择 `CPU · 软件参考` 不创建 GPU 设备。
 - **沉浸呈现**：首次交互默认无边框全屏并收起侧栏；`H` 召回调校，`D` 开关诊断，`F11` 独立控制全屏。校准进行时仍自动显示必要叠加，不会因为 Clean 默认看不到反馈。
 - **可复现调校**：新增视频校正、墨影景深、后端选择和沉浸界面均写入 `QSettings`；音频/画面处理仍只在本机。新增 `aether_local_grab_field`、`aether_video_enhancement`、`aether_d3d11_backend` 自动测试，当前 CTest 为 **18／18 通过**。
+
+### 0.3.1：双后端一致性与软件路径性能
+
+- **半径语义统一**：`radiusPx` 在 CPU 与 D3D11 上都表示精灵核的外支持半径；CPU 查表直径改为 `2r+1`，GPU 方片直接使用同一半径，最小半径、Ribbon 宽度与 14 px 近景光斑上限同步对齐，消除了 CPU 约 4 倍的无谓填充。
+- **暖核不再漂白**：冷色壳改为共享 `innerRatio` 的中空环壳，最终合成统一用最大通道 tone map 等比缩放 RGB。聚集中心 20 px 内白像素由 CPU 83.4%／GPU 65.3% 降到双端 0%，暖像素恢复到 38.8%／36.8%。
+- **软件路径加速**：清屏与合成改为行带并行，冲击波掩码只处理环带 ROI 并复用像素列表，`bloomStrength ≤ 0.002` 时完全跳过 Bloom 写入与清屏。gather 从 18.2 ms 降到 9.8 ms，环境从 1.35 ms 降到 1.1 ms，explode/launch 也从 15.6/17.5 ms 降到 8.1/8.3 ms。
+- **爆炸中心双端收敛**：宽幅闪光半径统一夹到 128 px，爆炸中心白像素差从 10 个百分点收到 0.9 个百分点，同帧模糊平均绝对差从 2.58 降到 1.99。
+- **健壮性**：`VisualTuning` 增加有限性与范围检查（面板、配置、IPC 都经过同一入口），GPU 实例 `push_back` 全部加上容量上界，删除未使用的 `buildBloom` 与相关离屏目标。
+- **测试**：新增同帧 CPU/GPU 一致性、中心暖色/白像素、双带冲击波、`impactPulse` 衰减与 `QSettings` 重载用例，CTest 为 **19／19 通过**。
 
 本机（i7-13700H、RTX 4060 Laptop、1280×720）基准结果：
 

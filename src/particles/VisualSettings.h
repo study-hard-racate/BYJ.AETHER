@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+
 namespace aether::particles {
 
 enum class RendererBackendChoice {
@@ -31,5 +34,49 @@ struct VisualTuning {
     bool immersivePresentation = true;
     RendererBackendChoice rendererBackend = RendererBackendChoice::Auto;
 };
+
+// Panel, config reload and IPC all funnel user-supplied floats into the render
+// loop. A NaN or infinite value there poisons every derived radius and radius
+// clamp for the rest of the session, so sanitize once at the boundary.
+inline float sanitizeTuningValue(float value, float fallback, float low, float high) {
+    if (!std::isfinite(value)) {
+        return fallback;
+    }
+    return std::clamp(value, low, high);
+}
+
+inline VisualTuning sanitizeVisualTuning(VisualTuning tuning) {
+    const VisualTuning defaults;
+    tuning.densityScale = sanitizeTuningValue(tuning.densityScale,
+                                              defaults.densityScale, 0.05F, 2.00F);
+    tuning.orbSizeScale = sanitizeTuningValue(tuning.orbSizeScale,
+                                              defaults.orbSizeScale, 0.30F, 1.80F);
+    tuning.particleSizeScale = sanitizeTuningValue(tuning.particleSizeScale,
+                                                   defaults.particleSizeScale, 0.20F, 3.00F);
+    tuning.flingSensitivity = sanitizeTuningValue(tuning.flingSensitivity,
+                                                  defaults.flingSensitivity, 0.20F, 2.50F);
+    tuning.bloomStrength = sanitizeTuningValue(tuning.bloomStrength,
+                                               defaults.bloomStrength, 0.0F, 1.60F);
+    tuning.trailStrength = sanitizeTuningValue(tuning.trailStrength,
+                                               defaults.trailStrength, 0.0F, 1.80F);
+    tuning.coreGlow = sanitizeTuningValue(tuning.coreGlow, defaults.coreGlow, 0.0F, 2.00F);
+    tuning.impactStrength = sanitizeTuningValue(tuning.impactStrength,
+                                                defaults.impactStrength, 0.0F, 1.80F);
+    tuning.videoEnhancementStrength =
+        sanitizeTuningValue(tuning.videoEnhancementStrength,
+                            defaults.videoEnhancementStrength, 0.0F, 1.60F);
+    tuning.cinematicStrength = sanitizeTuningValue(tuning.cinematicStrength,
+                                                   defaults.cinematicStrength, 0.0F, 1.20F);
+    switch (tuning.rendererBackend) {
+        case RendererBackendChoice::Auto:
+        case RendererBackendChoice::Gpu:
+        case RendererBackendChoice::Cpu:
+            break;
+        default:
+            tuning.rendererBackend = defaults.rendererBackend;
+            break;
+    }
+    return tuning;
+}
 
 }  // namespace aether::particles
