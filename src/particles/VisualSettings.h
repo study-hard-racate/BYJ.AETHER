@@ -24,6 +24,9 @@ struct VisualTuning {
     // Nebula energy pass. Both backends read the same values.
     float coreGlow = 1.00F;           // gathered core / shell halo gain
     float impactStrength = 1.00F;     // shockwave band and burst flash gain
+    // Near-bokeh support-radius ceiling before particleSizeScale is applied.
+    // 14 px preserves the stage-4 default image exactly.
+    float nearBokehRadiusPx = 14.00F;
     bool occlusionEnabled = true;
     // Display-copy grading. These values never feed back into gesture
     // detection or the raw camera buffer used by inference.
@@ -62,6 +65,8 @@ inline VisualTuning sanitizeVisualTuning(VisualTuning tuning) {
     tuning.coreGlow = sanitizeTuningValue(tuning.coreGlow, defaults.coreGlow, 0.0F, 2.00F);
     tuning.impactStrength = sanitizeTuningValue(tuning.impactStrength,
                                                 defaults.impactStrength, 0.0F, 1.80F);
+    tuning.nearBokehRadiusPx = sanitizeTuningValue(tuning.nearBokehRadiusPx,
+                                                   defaults.nearBokehRadiusPx, 8.0F, 24.0F);
     tuning.videoEnhancementStrength =
         sanitizeTuningValue(tuning.videoEnhancementStrength,
                             defaults.videoEnhancementStrength, 0.0F, 1.60F);

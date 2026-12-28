@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -27,6 +28,7 @@ int main(int argc, char** argv) {
         aether::particles::VisualTuning expected;
         expected.coreGlow = 1.37F;
         expected.impactStrength = 0.73F;
+        expected.nearBokehRadiusPx = 22.0F;
         expected.bloomStrength = 0.81F;
         expected.trailStrength = 1.12F;
         aether::app::MainWindow::saveVisualTuning(expected);
@@ -36,10 +38,50 @@ int main(int argc, char** argv) {
                 "coreGlow did not survive QSettings reload");
         require(std::abs(actual.impactStrength - expected.impactStrength) < 0.001F,
                 "impactStrength did not survive QSettings reload");
+        require(std::abs(actual.nearBokehRadiusPx - expected.nearBokehRadiusPx) < 0.001F,
+                "nearBokehRadiusPx did not survive QSettings reload");
         require(std::abs(actual.bloomStrength - expected.bloomStrength) < 0.001F &&
                     std::abs(actual.trailStrength - expected.trailStrength) < 0.001F,
                 "existing visual settings regressed during QSettings reload");
-        std::cout << "Visual settings tests passed: new and existing values survive QSettings reload.\n";
+
+        // Simulate a config written before the advanced panel existed. Only the
+        // new keys are absent; unrelated saved values must remain intact.
+        {
+            QSettings legacySettings(QSettings::IniFormat, QSettings::UserScope,
+                                     QStringLiteral("AETHER"), QStringLiteral("AETHER"));
+            legacySettings.remove(QStringLiteral("visual/coreGlow"));
+            legacySettings.remove(QStringLiteral("visual/impactStrength"));
+            legacySettings.remove(QStringLiteral("visual/nearBokehRadiusPx"));
+            legacySettings.sync();
+        }
+        const auto legacy = aether::app::MainWindow::loadVisualTuning();
+        const aether::particles::VisualTuning defaults;
+        require(legacy.coreGlow == defaults.coreGlow &&
+                    legacy.impactStrength == defaults.impactStrength &&
+                    legacy.nearBokehRadiusPx == defaults.nearBokehRadiusPx,
+                "missing advanced keys did not fall back to defaults");
+        require(std::abs(legacy.bloomStrength - expected.bloomStrength) < 0.001F &&
+                    std::abs(legacy.trailStrength - expected.trailStrength) < 0.001F,
+                "legacy compatibility discarded existing settings");
+
+        aether::particles::VisualTuning nonFinite;
+        nonFinite.coreGlow = std::numeric_limits<float>::quiet_NaN();
+        nonFinite.impactStrength = std::numeric_limits<float>::infinity();
+        nonFinite.nearBokehRadiusPx = std::numeric_limits<float>::quiet_NaN();
+        const auto sanitized = aether::particles::sanitizeVisualTuning(nonFinite);
+        require(sanitized.coreGlow == defaults.coreGlow &&
+                    sanitized.impactStrength == defaults.impactStrength &&
+                    sanitized.nearBokehRadiusPx == defaults.nearBokehRadiusPx,
+                "NaN/infinite advanced values were not replaced by defaults");
+        const auto clamped = aether::particles::sanitizeVisualTuning([&] {
+            auto value = defaults;
+            value.nearBokehRadiusPx = 100.0F;
+            return value;
+        }());
+        require(clamped.nearBokehRadiusPx == 24.0F,
+                "near-bokeh radius was not clamped to the slider maximum");
+        std::cout << "Visual settings tests passed: advanced save/reload, legacy defaults, "
+                     "NaN fallback and range clamping.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Visual settings test failed: " << exception.what() << '\n';

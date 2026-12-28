@@ -73,6 +73,10 @@ particles::VisualTuning readVisualTuning() {
     tuning.impactStrength = std::clamp(
         settings.value(QStringLiteral("impactStrength"), tuning.impactStrength).toFloat(),
         0.0F, 1.80F);
+    // Missing in pre-0.3.1 advanced-panel configs: keep the shared 14 px default.
+    tuning.nearBokehRadiusPx = std::clamp(
+        settings.value(QStringLiteral("nearBokehRadiusPx"), tuning.nearBokehRadiusPx).toFloat(),
+        8.0F, 24.0F);
     tuning.occlusionEnabled =
         settings.value(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled).toBool();
     settings.endGroup();
@@ -411,6 +415,7 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {
     settings.setValue(QStringLiteral("trailStrength"), tuning.trailStrength);
     settings.setValue(QStringLiteral("coreGlow"), tuning.coreGlow);
     settings.setValue(QStringLiteral("impactStrength"), tuning.impactStrength);
+    settings.setValue(QStringLiteral("nearBokehRadiusPx"), tuning.nearBokehRadiusPx);
     settings.setValue(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled);
     settings.endGroup();
     settings.setValue(QStringLiteral("video/enhancementEnabled"),

@@ -12,6 +12,7 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class QSlider;
+class QToolButton;
 class QVBoxLayout;
 
 namespace aether::app {
@@ -79,6 +80,12 @@ private:
     QSlider* bloomSlider_ = nullptr;
     QSlider* trailSlider_ = nullptr;
     QSlider* cinematicSlider_ = nullptr;
+    QSlider* coreGlowSlider_ = nullptr;
+    QSlider* impactSlider_ = nullptr;
+    QSlider* nearBokehSlider_ = nullptr;
+    QToolButton* advancedToggle_ = nullptr;
+    QWidget* advancedContent_ = nullptr;
+    QPushButton* restoreVisualButton_ = nullptr;
     QLabel* densityValue_ = nullptr;
     QLabel* orbValue_ = nullptr;
     QLabel* particleValue_ = nullptr;
@@ -86,6 +93,9 @@ private:
     QLabel* bloomValue_ = nullptr;
     QLabel* trailValue_ = nullptr;
     QLabel* cinematicValue_ = nullptr;
+    QLabel* coreGlowValue_ = nullptr;
+    QLabel* impactValue_ = nullptr;
+    QLabel* nearBokehValue_ = nullptr;
 
     QLabel* calibrationBadge_ = nullptr;
     QLabel* calibrationHint_ = nullptr;

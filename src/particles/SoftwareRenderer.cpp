@@ -452,6 +452,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     // Ambient-only frames do not need HDR bloom or trails. Rendering directly
     // into the camera image keeps the idle experience comfortably real-time
     // while preserving per-pixel body occlusion for background stars.
+    const float bokehRadiusLimit = sanitizeTuningValue(
+        tuning.nearBokehRadiusPx, look::kAmbientBokehRadiusPx, 8.0F, 24.0F);
     if (!shockwaveActive && worldStats.ambientCount == world.activeParticleCount()) {
         const float particleScale = std::clamp(tuning.particleSizeScale, 0.45F, 1.80F);
         const float ambientGain = look::kCompositeGain * 255.0F;
@@ -469,7 +471,7 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             // Near bokeh is allowed to grow into a wide light spot; far dust and
             // mist stay small so the three depths read as separate planes.
             const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
-                                        ? look::kAmbientBokehRadiusPx * particleScale
+                                        ? bokehRadiusLimit * particleScale
                                         : look::kAmbientRadiusPx * particleScale;
             float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
             radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
@@ -586,8 +588,13 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             vortex = 0.55F + 0.45F * worldStats.charge;
         }
 
+        // Mixed scenes historically use a 13 px software cap. Apply the advanced
+        // slider as a delta so its 14 px default preserves that image exactly.
+        const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
+                                    ? 13.0F + (bokehRadiusLimit - look::kAmbientBokehRadiusPx)
+                                    : 13.0F;
         radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
-                              std::max(look::kMinSpriteRadiusPx, 13.0F * particleScale));
+                              std::max(look::kMinSpriteRadiusPx, maxRadius * particleScale));
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(particle.position)[2] < 0.0F;
         cv::Mat& layer = behind ? background : foreground;

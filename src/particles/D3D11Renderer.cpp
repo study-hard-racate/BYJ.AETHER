@@ -961,6 +961,8 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     fgRibbons.reserve(static_cast<std::size_t>(active / 3));
     bgRibbons.reserve(static_cast<std::size_t>(active / 3));
 
+    const float bokehRadiusLimit = sanitizeTuningValue(
+        tuning.nearBokehRadiusPx, look::kAmbientBokehRadiusPx, 8.0F, 24.0F);
     for (int i = 0; i < active; ++i) {
         const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
         const ProjectedPoint current = camera.project(particle.position, width, height);
@@ -968,7 +970,7 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         const Style style = styleFor(particle, worldStats);
         float radiusPx = particle.sizeWorld * focal / std::max(current.depth, 0.05F) * particleScale;
         const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
-                                    ? look::kAmbientBokehRadiusPx * particleScale
+                                    ? bokehRadiusLimit * particleScale
                                     : (particle.state == ParticleState::Ambient
                                            ? look::kAmbientRadiusPx * particleScale
                                            : 13.0F * particleScale);

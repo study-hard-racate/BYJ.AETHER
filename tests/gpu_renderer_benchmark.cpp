@@ -127,6 +127,16 @@ int main(int argc, char** argv) {
         SoftwareRenderer cpu;
         ParticleWorld world(8000, 0xA37E2026U);
         VisualTuning tuning;
+        const bool advancedDemo = argc > 2 && std::string(argv[2]) == "--advanced-demo";
+        if (advancedDemo) {
+            // Deterministic non-default values used by the advanced-slider
+            // acceptance captures; the world state stays identical to default.
+            tuning.coreGlow = 1.45F;
+            tuning.impactStrength = 0.65F;
+            tuning.nearBokehRadiusPx = 22.0F;
+            std::cout << "Advanced demo: coreGlow=1.45 impactStrength=0.65 "
+                         "nearBokehRadiusPx=22\n";
+        }
         world.setDensityScale(tuning.densityScale);
         world.setOrbSizeScale(tuning.orbSizeScale);
         world.setFlingSensitivity(tuning.flingSensitivity);

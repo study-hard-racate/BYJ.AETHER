@@ -9,6 +9,7 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -204,6 +205,50 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("保护人物，只对背景做柔化、降饱和和边缘压暗；0 为关闭"),
         cinematicSlider_, cinematicValue_));
 
+    advancedToggle_ = new QToolButton(visualCard);
+    advancedToggle_->setObjectName(QStringLiteral("advancedToggle"));
+    advancedToggle_->setText(QStringLiteral("高级参数"));
+    advancedToggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    advancedToggle_->setArrowType(Qt::RightArrow);
+    advancedToggle_->setCheckable(true);
+    advancedToggle_->setChecked(false);
+    advancedToggle_->setCursor(Qt::PointingHandCursor);
+    advancedToggle_->setStyleSheet(QStringLiteral(
+        "QToolButton { color: #9fb4ce; border: none; padding: 3px 0; font-size: 12px; }"
+        "QToolButton:hover { color: #dffcff; }"));
+    visualLayout->addWidget(advancedToggle_);
+
+    advancedContent_ = new QWidget(visualCard);
+    advancedContent_->setObjectName(QStringLiteral("advancedContent"));
+    auto* advancedLayout = new QVBoxLayout(advancedContent_);
+    advancedLayout->setContentsMargins(8, 0, 0, 0);
+    advancedLayout->setSpacing(8);
+    auto* advancedHint = new QLabel(
+        QStringLiteral("仅在需要精调时展开；以下默认值与当前画面一致。"), advancedContent_);
+    advancedHint->setObjectName(QStringLiteral("sectionHint"));
+    advancedHint->setWordWrap(true);
+    advancedLayout->addWidget(advancedHint);
+    advancedLayout->addWidget(createSliderRow(
+        advancedLayout, QStringLiteral("亮核能量"), 0, 200,
+        QStringLiteral("聚集球心的亮核、冷色壳与外层光晕增益；1.00 为当前默认"),
+        coreGlowSlider_, coreGlowValue_));
+    advancedLayout->addWidget(createSliderRow(
+        advancedLayout, QStringLiteral("冲击波强度"), 0, 180,
+        QStringLiteral("爆发冲击波与中心闪光增益；1.00 为当前默认"),
+        impactSlider_, impactValue_));
+    advancedLayout->addWidget(createSliderRow(
+        advancedLayout, QStringLiteral("近景光斑上限"), 8, 24,
+        QStringLiteral("近景 bokeh 的支持半径上限，随“粒子大小”等比缩放；14 px 为当前默认"),
+        nearBokehSlider_, nearBokehValue_));
+    nearBokehSlider_->setPageStep(1);
+    restoreVisualButton_ = new QPushButton(QStringLiteral("恢复画面默认"), advancedContent_);
+    restoreVisualButton_->setObjectName(QStringLiteral("secondaryButton"));
+    restoreVisualButton_->setToolTip(
+        QStringLiteral("重置全部画面参数和渲染后端，包括以上高级项；保留当前侧栏展开状态"));
+    advancedLayout->addWidget(restoreVisualButton_);
+    advancedContent_->setVisible(false);
+    visualLayout->addWidget(advancedContent_);
+
     immersiveCheck_ = new QCheckBox(QStringLiteral("沉浸界面 · 默认隐藏调校栏"), visualCard);
     immersiveCheck_->setToolTip(QStringLiteral("开启后按 H 可随时呼出调校侧栏；骨架只在诊断与校准时显示"));
     visualLayout->addWidget(immersiveCheck_);
@@ -310,6 +355,35 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         if (updating_) return;
         tuning_.cinematicStrength = static_cast<float>(value) / 100.0F;
         updateTuningLabels();
+        emit visualTuningChanged(tuning_);
+    });
+    connect(coreGlowSlider_, &QSlider::valueChanged, this, [this](int value) {
+        if (updating_) return;
+        tuning_.coreGlow = static_cast<float>(value) / 100.0F;
+        updateTuningLabels();
+        emit visualTuningChanged(tuning_);
+    });
+    connect(impactSlider_, &QSlider::valueChanged, this, [this](int value) {
+        if (updating_) return;
+        tuning_.impactStrength = static_cast<float>(value) / 100.0F;
+        updateTuningLabels();
+        emit visualTuningChanged(tuning_);
+    });
+    connect(nearBokehSlider_, &QSlider::valueChanged, this, [this](int value) {
+        if (updating_) return;
+        tuning_.nearBokehRadiusPx = static_cast<float>(value);
+        updateTuningLabels();
+        emit visualTuningChanged(tuning_);
+    });
+    connect(advancedToggle_, &QToolButton::toggled, this, [this](bool checked) {
+        advancedContent_->setVisible(checked);
+        advancedToggle_->setArrowType(checked ? Qt::DownArrow : Qt::RightArrow);
+    });
+    connect(restoreVisualButton_, &QPushButton::clicked, this, [this]() {
+        particles::VisualTuning defaults;
+        // Resetting the picture must not hide the very panel being edited.
+        defaults.immersivePresentation = tuning_.immersivePresentation;
+        setVisualTuning(defaults);
         emit visualTuningChanged(tuning_);
     });
     connect(occlusionCheck_, &QCheckBox::toggled, this, [this](bool checked) {
@@ -426,6 +500,9 @@ void ControlPanel::setVisualTuning(const particles::VisualTuning& tuning) {
     bloomSlider_->setValue(static_cast<int>(std::lround(tuning_.bloomStrength * 100.0F)));
     trailSlider_->setValue(static_cast<int>(std::lround(tuning_.trailStrength * 100.0F)));
     cinematicSlider_->setValue(static_cast<int>(std::lround(tuning_.cinematicStrength * 100.0F)));
+    coreGlowSlider_->setValue(static_cast<int>(std::lround(tuning_.coreGlow * 100.0F)));
+    impactSlider_->setValue(static_cast<int>(std::lround(tuning_.impactStrength * 100.0F)));
+    nearBokehSlider_->setValue(static_cast<int>(std::lround(tuning_.nearBokehRadiusPx)));
     occlusionCheck_->setChecked(tuning_.occlusionEnabled);
     videoEnhancementCheck_->setChecked(tuning_.videoEnhancementEnabled);
     immersiveCheck_->setChecked(tuning_.immersivePresentation);
@@ -450,6 +527,10 @@ void ControlPanel::updateTuningLabels() {
     cinematicValue_->setText(tuning_.cinematicStrength <= 0.005F
                                  ? QStringLiteral("关闭")
                                  : QStringLiteral("%1%").arg(static_cast<int>(std::lround(tuning_.cinematicStrength * 100.0F))));
+    coreGlowValue_->setText(QStringLiteral("%1×").arg(tuning_.coreGlow, 0, 'f', 2));
+    impactValue_->setText(QStringLiteral("%1×").arg(tuning_.impactStrength, 0, 'f', 2));
+    nearBokehValue_->setText(QStringLiteral("%1 px")
+                                 .arg(static_cast<int>(std::lround(tuning_.nearBokehRadiusPx))));
 }
 
 void ControlPanel::setCalibrationStatus(const QString& phase, double progress,
