@@ -803,6 +803,160 @@ void testOneHandMode() {
     }
 }
 
+// Real feedback case: pressing the palms together used to fall below the old
+// 0.30 palm-width floor and never engaged. Touching palms must now work.
+void testPrayerBridgeTouchingPalms() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    bool compressed = false;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 14; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+        if (i == 3) {
+            require(snapshot.prayer.candidate && snapshot.prayer.block == PrayerBlock::None,
+                    "touching palms were not even a bridge candidate");
+            require(snapshot.prayer.holdProgress > 0.01F && snapshot.prayer.holdProgress < 0.99F,
+                    "bridge hold progress did not advance while the palms were pressed");
+            require(snapshot.prayer.gapPalmWidths < 0.30F,
+                    "the touching-palm test pose is not actually below the old floor");
+        }
+    }
+    require(compressed, "palms pressed together never engaged the bridge");
+    require(snapshot.prayer.active, "the bridge did not stay active while the palms stayed together");
+    require(!hasEvent(snapshot, GestureEventType::LeftFreeze),
+            "touching open palms were misread as a freeze");
+
+    // Fingers squeezed neutral is acceptable too: pressing palms flattens the
+    // finger spread enough that the classifier can drop to Neutral.
+    GestureEngine neutralEngine;
+    time = 0.0;
+    unlockEngine(neutralEngine, time);
+    bool neutralCompressed = false;
+    for (int i = 0; i < 14; ++i) {
+        snapshot = neutralEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 462.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 474.0F, 360.0F),
+        });
+        neutralCompressed =
+            neutralCompressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(neutralCompressed, "palm against neutral palm never engaged the bridge");
+}
+
+void testPrayerBridgeDiagnostics() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    // Palms far apart: distance gate is reported, not silently ignored.
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 6; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.prayer.block == PrayerBlock::Distance,
+            "far-apart palms did not report the distance gate");
+    require(!snapshot.prayer.candidate, "far-apart palms were treated as a candidate");
+
+    // Open palm against a fist: posture gate.
+    GestureEngine fistEngine;
+    time = 0.0;
+    unlockEngine(fistEngine, time);
+    for (int i = 0; i < 6; ++i) {
+        snapshot = fistEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 470.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.prayer.block == PrayerBlock::Posture ||
+                snapshot.prayer.block == PrayerBlock::Gathering,
+            "fist next to an open palm did not report a posture/gather gate");
+    require(!snapshot.prayer.active, "a fist engaged the bridge");
+
+    // Only one hand in frame: after the short-loss grace the hands gate reports.
+    GestureEngine singleEngine;
+    time = 0.0;
+    unlockEngine(singleEngine, time);
+    for (int i = 0; i < 14; ++i) {
+        snapshot = singleEngine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.prayer.block == PrayerBlock::MissingHands,
+            "a single palm did not report the missing-hands gate");
+    require(!snapshot.prayer.active, "a single palm engaged the bridge");
+    require(std::string(toString(PrayerBlock::Distance)) == "bring palms together",
+            "diagnostics label for the distance gate changed unexpectedly");
+}
+
+void testPrayerBridgeShortHandLoss() {
+    // Bridging while one palm is occluded by the other: a short loss must not
+    // cancel the pose, a long loss must release it.
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    GestureSnapshot snapshot;
+    bool compressed = false;
+    for (int i = 0; i < 5; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.prayer.candidate, "bridge candidate was not formed before the loss");
+
+    // One palm hidden by the other for ~0.13 s: the hold must survive it.
+    for (int i = 0; i < 4; ++i) {
+        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
+        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+        require(snapshot.prayer.block == PrayerBlock::None,
+                "a short occlusion broke the bridge candidacy");
+    }
+
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(compressed, "the bridge did not engage across a short occlusion");
+    require(snapshot.prayer.active, "the bridge dropped right after engaging");
+
+    // Still active through another short loss while holding.
+    for (int i = 0; i < 5; ++i) {
+        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
+        time += 1.0 / 30.0;
+        require(snapshot.prayer.active, "a short occlusion released the active bridge");
+    }
+
+    // Long loss: the palm is really gone, so the charge releases.
+    bool released = false;
+    for (int i = 0; i < 15; ++i) {
+        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
+        released = released || hasEvent(snapshot, GestureEventType::PrayerReleased);
+        time += 1.0 / 30.0;
+    }
+    require(released && !snapshot.prayer.active,
+            "a long single-hand loss did not release the bridge");
+}
+
 }  // namespace
 
 int main() {
@@ -817,13 +971,17 @@ int main() {
         testUnlockRequiresContinuousVisibleHands();
         testExplicitRoleSwapMapsTrackedHands();
         testPrayerBridge();
+        testPrayerBridgeTouchingPalms();
+        testPrayerBridgeDiagnostics();
+        testPrayerBridgeShortHandLoss();
         testCircleGesture();
         testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
-                     "the prayer bridge gates, the circle gesture false-trigger cases and "
-                     "one-hand mode.\n";
+                     "the prayer bridge gates, touching-palm engagement, bridge diagnostics, "
+                     "short single-hand loss tolerance, the circle gesture false-trigger cases "
+                     "and one-hand mode.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';

@@ -614,16 +614,62 @@ GestureSnapshot GestureEngine::update(double timestampSec,
 
     // Prayer bridge candidacy is evaluated before the freeze rule, so two open
     // palms facing each other cannot be read as "control hand open = freeze".
+    //
+    // Real poses press the palms against each other: one hand typically occludes
+    // the other and the palm centres nearly touch. So a palm that was tracked and
+    // went missing inside prayerHandGraceSec still counts (using its last known
+    // centre), the lower gap bound only rejects duplicate detections of the same
+    // hand, and "fingers squeezed together" postures are accepted as Neutral.
     const float prayerAverageWidth = std::max(
         1.0F, (controlSide.smoothedPalmWidthPx + actionSide.smoothedPalmWidthPx) * 0.5F);
     const float prayerGap = distance(controlSide.smoothedCenterPx,
                                      actionSide.smoothedCenterPx) / prayerAverageWidth;
-    const bool prayerPosture = controlSide.observed && actionSide.observed &&
-                               controlSide.rawPosture == HandPosture::Open &&
-                               actionSide.rawPosture == HandPosture::Open;
-    const bool prayerNear = prayerPosture &&
-                            prayerGap >= static_cast<float>(config_.prayerMinGapPalmWidths) &&
-                            prayerGap <= static_cast<float>(config_.prayerMaxGapPalmWidths);
+
+    const bool soloAliased = soloMode;
+    bool controlHeld = false;
+    bool actionHeld = false;
+    const auto sideUsable = [&](const SideTracker& tracker, bool& held) {
+        held = false;
+        if (tracker.observed) {
+            return true;
+        }
+        if (!tracker.active || tracker.lastSeenSec < 0.0) {
+            return false;
+        }
+        held = timestampSec - tracker.lastSeenSec <= config_.prayerHandGraceSec;
+        return held;
+    };
+    const auto sidePostureOk = [](const SideTracker& tracker) {
+        const HandPosture posture =
+            tracker.observed ? tracker.rawPosture : tracker.confirmedPosture;
+        return posture == HandPosture::Open || posture == HandPosture::Neutral;
+    };
+    const bool controlUsable = sideUsable(controlSide, controlHeld);
+    const bool actionUsable = sideUsable(actionSide, actionHeld);
+    const bool prayerHands = controlUsable && actionUsable && !soloAliased;
+    const bool prayerPosture = prayerHands && sidePostureOk(controlSide) &&
+                               sidePostureOk(actionSide);
+    const bool prayerDistance =
+        prayerGap >= static_cast<float>(config_.prayerMinGapPalmWidths) &&
+        prayerGap <= static_cast<float>(config_.prayerMaxGapPalmWidths);
+    // Suppresses the freeze rule whenever the two palms are simply together.
+    const bool prayerNear = prayerPosture && prayerDistance;
+
+    PrayerBlock prayerBlock = PrayerBlock::None;
+    if (soloAliased) {
+        // One-hand mode has no second palm by design, so keep the hint silent.
+        prayerBlock = PrayerBlock::None;
+    } else if (!prayerHands) {
+        prayerBlock = PrayerBlock::MissingHands;
+    } else if (!prayerPosture) {
+        prayerBlock = PrayerBlock::Posture;
+    } else if (!prayerDistance) {
+        prayerBlock = PrayerBlock::Distance;
+    } else if (mode_ == InteractionMode::Frozen) {
+        prayerBlock = PrayerBlock::Frozen;
+    } else if (mode_ == InteractionMode::RightGathering) {
+        prayerBlock = PrayerBlock::Gathering;
+    }
 
     if (unlocked_) {
         const auto pinchEvent = [&](HandSide side, const Transition& transition,
@@ -719,35 +765,44 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         }
     }
 
-    // Prayer bridge: hold two open palms facing each other inside the gap band
-    // for prayerHoldSec to engage; separating them, changing posture, freezing or
-    // gathering releases the stored charge. Exclusivity is enforced here so the
-    // gather/freeze rules above stay untouched.
+    // Prayer bridge: bring the two palms together (touching included) and hold
+    // for prayerHoldSec. Separating them, changing posture, freezing or gathering
+    // releases the stored charge. Exclusivity is enforced here so the gather and
+    // freeze rules above stay untouched.
+    float prayerHoldProgress = 0.0F;
+    bool prayerCandidate = false;
     if (unlocked_) {
-        const bool prayerBlocked = mode_ == InteractionMode::Frozen ||
-                                   mode_ == InteractionMode::RightGathering;
+        const bool engages = prayerBlock == PrayerBlock::None;
         if (!prayerActive_) {
             prayerCompression_ = 0.0F;
-            if (prayerNear && !prayerBlocked) {
+            if (engages) {
                 if (prayerStartSec_ < 0.0) {
                     prayerStartSec_ = timestampSec;
                 }
-                if (timestampSec - prayerStartSec_ >= config_.prayerHoldSec) {
+                const double holdFor = std::max(1.0e-3, config_.prayerHoldSec);
+                prayerHoldProgress =
+                    static_cast<float>(std::clamp((timestampSec - prayerStartSec_) / holdFor,
+                                                  0.0, 1.0));
+                if (prayerHoldProgress >= 1.0F) {
                     prayerActive_ = true;
                     prayerCompression_ = 0.0F;
+                    prayerHoldProgress = 1.0F;
                     snapshot.events.push_back({GestureEventType::PrayerCompressed,
                                                timestampSec, ReleaseIntent::None, {}});
+                } else {
+                    prayerCandidate = true;
                 }
             } else {
                 prayerStartSec_ = -1.0;
             }
-        } else if (!prayerNear || prayerBlocked) {
+        } else if (prayerBlock != PrayerBlock::None) {
             snapshot.events.push_back({GestureEventType::PrayerReleased, timestampSec,
                                        ReleaseIntent::Explode, {}});
             prayerActive_ = false;
             prayerStartSec_ = -1.0;
             prayerCompression_ = 0.0F;
         } else {
+            prayerHoldProgress = 1.0F;
             const float frameGapSec = static_cast<float>(std::min(
                 std::clamp(sampleGapSec, 0.0, 0.25),
                 static_cast<double>(config_.prayerCompressionSec)));
@@ -766,6 +821,10 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     snapshot.prayer.gapPalmWidths = prayerGap;
     snapshot.prayer.centerPx =
         (controlSide.smoothedCenterPx + actionSide.smoothedCenterPx) * 0.5F;
+    snapshot.prayer.candidate = prayerCandidate;
+    snapshot.prayer.holdProgress = prayerHoldProgress;
+    snapshot.prayer.block = prayerBlock;
+    snapshot.prayer.bothHands = prayerHands;
 
     // Circle gesture: reuses the tracked index-fingertip trail. Idle only, so it
     // can never fire during a gather, a freeze or a prayer bridge, and a cooldown

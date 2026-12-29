@@ -44,8 +44,18 @@ const char* toString(InteractionMode mode) {
     }
 }
 
-const char* toString(GestureEventType type) {
-    switch (type) {
+const char* toString(PrayerBlock block) {
+    switch (block) {
+        case PrayerBlock::MissingHands: return "need both palms";
+        case PrayerBlock::Posture: return "open both palms";
+        case PrayerBlock::Distance: return "bring palms together";
+        case PrayerBlock::Frozen: return "frozen: open palms to resume";
+        case PrayerBlock::Gathering: return "release the fist first";
+        case PrayerBlock::None: default: return "ok";
+    }
+}
+
+const char* toString(GestureEventType type) {    switch (type) {
         case GestureEventType::Unlocked: return "Unlocked";
         case GestureEventType::RightGatherStarted: return "RightGatherStarted";
         case GestureEventType::RightReleaseExplode: return "RightReleaseExplode";

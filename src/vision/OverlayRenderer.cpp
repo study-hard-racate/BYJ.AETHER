@@ -95,10 +95,43 @@ void drawPalmTracker(cv::Mat& image, const gesture::HandSnapshot& snapshot,
     }
 }
 
+// Diagnostics-only line for the two-palm bridge. It appears solely while the user
+// is plausibly attempting the pose (both palms usable, near, or already bridged),
+// so the default picture is untouched.
+void drawPrayerHint(cv::Mat& bgrImage, const gesture::PrayerState& prayer,
+                    int lineThickness, double fontScale) {
+    const bool near = prayer.bothHands && prayer.gapPalmWidths <= 1.35F;
+    if (!prayer.active && !prayer.candidate && !near) {
+        return;
+    }
+    std::string text;
+    cv::Scalar color(255, 235, 120);
+    if (prayer.active) {
+        text = cv::format("PRAYER BRIDGE %.0f%% | gap %.2f palm",
+                          prayer.compression * 100.0F, prayer.gapPalmWidths);
+        color = cv::Scalar(130, 255, 190);
+    } else if (prayer.candidate) {
+        text = cv::format("HOLD PALMS TOGETHER %.0f%%", prayer.holdProgress * 100.0F);
+    } else {
+        text = cv::format("PRAYER: %s | gap %.2f palm",
+                          gesture::toString(prayer.block), prayer.gapPalmWidths);
+        color = cv::Scalar(150, 210, 255);
+    }
+    const cv::Point origin(14, std::max(46, bgrImage.rows - 44));
+    const cv::Size bounds = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX,
+                                            fontScale * 1.05, lineThickness + 3, nullptr);
+    const cv::Rect shade(8, origin.y - bounds.height - 8,
+                         std::min(bgrImage.cols - 16, bounds.width + 20), bounds.height + 15);
+    if (shade.width > 0 && shade.height > 0 && shade.br().y < bgrImage.rows) {
+        cv::rectangle(bgrImage, shade, cv::Scalar(10, 18, 28), cv::FILLED);
+    }
+    cv::putText(bgrImage, text, origin, cv::FONT_HERSHEY_SIMPLEX, fontScale * 1.05,
+                color, lineThickness, cv::LINE_AA);
+}
+
 void drawGuidance(const cv::Mat& image, cv::Mat& bgrImage,
                   const gesture::GestureGuidanceState& guidance,
-                  int lineThickness, double fontScale) {
-    std::string text;
+                  int lineThickness, double fontScale) {    std::string text;
     switch (guidance.type) {
         case gesture::GestureGuidance::NeedBothHands:
             text = !guidance.missingLeft && guidance.missingRight
@@ -189,6 +222,7 @@ void drawOverlay(cv::Mat& bgrImage, const FrameAnalysis& analysis,
         drawPalmTracker(bgrImage, gesture->right, gesture->guidance,
                         lineThickness, fontScale);
         drawGuidance(bgrImage, bgrImage, gesture->guidance, lineThickness, fontScale);
+        drawPrayerHint(bgrImage, gesture->prayer, lineThickness, fontScale);
     }
 
     if (!drawStatusBanner) {

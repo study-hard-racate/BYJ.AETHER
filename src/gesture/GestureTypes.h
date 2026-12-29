@@ -75,6 +75,17 @@ enum class GestureEventType {
     CircleSwept,
 };
 
+// Why the prayer bridge is (not) engaged right now. Purely diagnostic: the live
+// overlay prints the reason so the user can see which gate is blocking.
+enum class PrayerBlock {
+    None = 0,
+    MissingHands,
+    Posture,
+    Distance,
+    Frozen,
+    Gathering,
+};
+
 // Two-palm bridge state. Kept separate from InteractionMode so gather/freeze
 // stay untouched, while the exclusivity rules live in the engine.
 struct PrayerState {
@@ -83,6 +94,12 @@ struct PrayerState {
     float compression = 0.0F;
     float gapPalmWidths = 0.0F;
     cv::Point2f centerPx{};
+    // Diagnostics: pose+distance accepted, waiting out prayerHoldSec.
+    bool candidate = false;
+    float holdProgress = 0.0F;
+    PrayerBlock block = PrayerBlock::None;
+    // Both palms usable this frame (or held through a short occlusion).
+    bool bothHands = false;
 };
 
 struct GestureConfig {
@@ -103,12 +120,15 @@ struct GestureConfig {
     double launchStraightness = 0.7;
     float flingSensitivity = 1.0F;
 
-    // Prayer bridge: both palms open and facing each other must hold the gap
-    // band for prayerHoldSec before it engages, which is what keeps a casual
-    // two-hand pose from firing it.
-    double prayerHoldSec = 0.28;
-    double prayerMinGapPalmWidths = 0.30;
-    double prayerMaxGapPalmWidths = 1.05;
+    // Prayer bridge: both palms facing each other hold the gap band for
+    // prayerHoldSec. The lower bound only rejects two detections of the same
+    // hand, because pressing the palms together gets close to zero gap.
+    double prayerHoldSec = 0.25;
+    double prayerMinGapPalmWidths = 0.04;
+    // Stays below neutralSeparationPalmWidths (1.0) so the unlock pose can never
+    // look like a bridge, while still covering palms that are merely close.
+    double prayerMaxGapPalmWidths = 0.90;
+    double prayerHandGraceSec = 0.30;
     double prayerCompressionSec = 0.55;
 
     // Circle gesture: the index fingertip loop has to close inside the analysis
@@ -201,6 +221,8 @@ struct GestureSnapshot {
 const char* toString(HandPosture posture);
 const char* toString(InteractionMode mode);
 const char* toString(GestureEventType type);
+// Short diagnostics label for the prayer bridge gate that is currently blocking.
+const char* toString(PrayerBlock block);
 const char* toString(ReleaseIntent intent);
 const char* toString(GestureGuidance guidance);
 
