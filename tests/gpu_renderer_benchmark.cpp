@@ -42,6 +42,61 @@ struct Result {
     double readbackMs = 0.0;
 };
 
+bool gBloomProfile = false;
+
+double gpuStaticMean(D3D11Renderer& gpu, ParticleWorld& world, const VisualTuning& tuning,
+                     const cv::Mat& mask, int rounds) {
+    double sum = 0.0;
+    for (int i = 0; i < rounds; ++i) {
+        cv::Mat frame(720, 1280, CV_8UC3, cv::Scalar(36, 26, 20));
+        const auto start = Clock::now();
+        if (!gpu.render(frame, world, tuning, mask)) {
+            throw std::runtime_error("GPU bloom-profile render failed");
+        }
+        sum += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+    return sum / static_cast<double>(rounds);
+}
+
+// Opt-in deep timing for the bloom chain on the frozen same-step scene: CPU
+// segments come from the renderer's accumulated profile, and the GPU fused
+// bloom taps are isolated with a same-frame bloom-on/bloom-off A/B.
+void printBloomProfile(SoftwareRenderer& cpu, D3D11Renderer& gpu, ParticleWorld& world,
+                       const VisualTuning& tuning, const cv::Mat& mask,
+                       const cv::Mat& probeBase) {
+    const int rounds = 24;
+    VisualTuning noBloomTuning = tuning;
+    noBloomTuning.bloomStrength = 0.0F;
+
+    cpu.setBloomProfiling(true);
+    cpu.resetBloomProfile();
+    cv::Mat probe = probeBase.clone();
+    for (int i = 0; i < rounds; ++i) {
+        cpu.render(probe, world, tuning, mask);
+    }
+    const SoftwareRenderer::BloomProfile on = cpu.bloomProfile();
+    cpu.resetBloomProfile();
+    for (int i = 0; i < rounds; ++i) {
+        cpu.render(probe, world, noBloomTuning, mask);
+    }
+    const SoftwareRenderer::BloomProfile off = cpu.bloomProfile();
+    cpu.setBloomProfiling(false);
+
+    std::cout << std::fixed << std::setprecision(3)
+              << "  bloom-segments CPU ms/frame: downsample="
+              << on.downsampleMs / rounds << " blur=" << on.blurMs / rounds
+              << " combine=" << on.combineMs / rounds
+              << " | composite with-bloom=" << on.compositeMs / rounds
+              << " no-bloom=" << off.compositeMs / rounds
+              << " bloom-add=" << (on.compositeMs - off.compositeMs) / rounds
+              << " layers/frame=" << static_cast<double>(on.layers) / rounds << '\n';
+    const double gpuOn = gpuStaticMean(gpu, world, tuning, mask, 60);
+    const double gpuOff = gpuStaticMean(gpu, world, noBloomTuning, mask, 60);
+    std::cout << std::fixed << std::setprecision(3)
+              << "  bloom-segments GPU ms/frame (fused final-PS taps, same-frame A/B): on="
+              << gpuOn << " off=" << gpuOff << " bloom=" << (gpuOn - gpuOff) << '\n';
+}
+
 Result measure(const char* name, D3D11Renderer& gpu, SoftwareRenderer& cpu,
                ParticleWorld& world, const VisualTuning& tuning, const cv::Mat& mask,
                const std::filesystem::path& output) {
@@ -108,6 +163,9 @@ Result measure(const char* name, D3D11Renderer& gpu, SoftwareRenderer& cpu,
               << " GPU=" << (gpuMean[0] + gpuMean[1] + gpuMean[2])
               << " instances=" << finalStats.foregroundSprites + finalStats.backgroundSprites
               << " ribbons=" << finalStats.ribbons << '\n';
+    if (gBloomProfile) {
+        printBloomProfile(cpu, gpu, world, tuning, mask, cpuFrame);
+    }
     return result;
 }
 
@@ -115,7 +173,16 @@ Result measure(const char* name, D3D11Renderer& gpu, SoftwareRenderer& cpu,
 
 int main(int argc, char** argv) {
     try {
-        const std::filesystem::path outputDir = argc > 1 ? argv[1] : std::filesystem::path{};
+        for (int i = 1; i < argc; ++i) {
+            if (std::string(argv[i]) == "--bloom-profile") {
+                gBloomProfile = true;
+            } else if (i == 1) {
+                // First positional argument keeps being the output directory.
+            }
+        }
+        const std::filesystem::path outputDir = argc > 1 && std::string(argv[1]) != "--bloom-profile"
+                                                    ? std::filesystem::path{argv[1]}
+                                                    : std::filesystem::path{};
         if (!outputDir.empty()) std::filesystem::create_directories(outputDir);
         D3D11Renderer gpu;
         std::string error;

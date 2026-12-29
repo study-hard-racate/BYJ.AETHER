@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <vector>
 
@@ -16,11 +17,104 @@ constexpr float kTwoPi = 6.28318530717958647692F;
 constexpr float kPi = 3.14159265358979323846F;
 constexpr float kMaxEmission = 8.0F;
 
+using ProfClock = std::chrono::steady_clock;
+
+double profileMs(ProfClock::time_point start) {
+    return std::chrono::duration<double, std::milli>(ProfClock::now() - start).count();
+}
+
 float vectorLength(const cv::Vec3f& value) {
     return std::sqrt(value.dot(value));
 }
 
 }  // namespace
+
+void boxDownsample4x(const cv::Mat& src, cv::Mat& dst) {
+    CV_Assert(src.type() == CV_32FC3 && src.cols % 4 == 0 && src.rows % 4 == 0);
+    dst.create(src.rows / 4, src.cols / 4, CV_32FC3);
+    constexpr float kInv16 = 1.0F / 16.0F;
+    cv::parallel_for_(cv::Range(0, dst.rows), [&](const cv::Range& range) {
+        for (int dy = range.start; dy < range.end; ++dy) {
+            const float* rows[4] = {
+                src.ptr<float>(dy * 4), src.ptr<float>(dy * 4 + 1),
+                src.ptr<float>(dy * 4 + 2), src.ptr<float>(dy * 4 + 3),
+            };
+            float* dstRow = dst.ptr<float>(dy);
+            for (int dx = 0; dx < dst.cols; ++dx) {
+                const int x = dx * 12;
+                float* out = dstRow + dx * 3;
+                for (int c = 0; c < 3; ++c) {
+                    // Same row-group accumulation order as OpenCV's area filter,
+                    // so the exact-4x hop stays bit-comparable to INTER_AREA.
+                    float sum = 0.0F;
+                    for (const float* row : rows) {
+                        sum += row[x + c] + row[x + 3 + c] + row[x + 6 + c] + row[x + 9 + c];
+                    }
+                    out[c] = sum * kInv16;
+                }
+            }
+        }
+    });
+}
+
+void bilinearUpsample4x(const cv::Mat& src, cv::Mat& dst) {
+    CV_Assert(src.type() == CV_32FC3);
+    dst.create(src.rows * 4, src.cols * 4, CV_32FC3);
+    const int srcCols = src.cols;
+    const int srcRows = src.rows;
+    // Horizontal phase per destination column mod 4 for the exact 4x scale:
+    // source column base and the (1 - fx, fx) weights of OpenCV's INTER_LINEAR
+    // coordinate mapping ((dst + 0.5) / 4 - 0.5). Border pixels clamp the
+    // coordinate (fx = 0) and therefore replicate the edge texel.
+    struct Phase {
+        int base;
+        float w0;
+        float w1;
+    };
+    static constexpr Phase kPhases[4] = {
+        {-1, 0.375F, 0.625F},
+        {-1, 0.125F, 0.875F},
+        { 0, 0.875F, 0.125F},
+        { 0, 0.625F, 0.375F},
+    };
+    cv::parallel_for_(cv::Range(0, dst.rows), [&](const cv::Range& range) {
+        for (int dy = range.start; dy < range.end; ++dy) {
+            const Phase& vy = kPhases[dy & 3];
+            int sy0 = (dy >> 2) + vy.base;
+            float bw0 = vy.w0;
+            if (sy0 < 0 || sy0 >= srcRows - 1) {
+                sy0 = std::clamp(sy0, 0, srcRows - 1);
+                bw0 = 1.0F;
+            }
+            const int sy1 = std::min(sy0 + 1, srcRows - 1);
+            const float bw1 = 1.0F - bw0;
+            const float* row0 = src.ptr<float>(sy0);
+            const float* row1 = src.ptr<float>(sy1);
+            float* dstRow = dst.ptr<float>(dy);
+            for (int dx = 0; dx < dst.cols; ++dx) {
+                const Phase& hx = kPhases[dx & 3];
+                int sx0 = (dx >> 2) + hx.base;
+                float aw0 = hx.w0;
+                if (sx0 < 0 || sx0 >= srcCols - 1) {
+                    sx0 = std::clamp(sx0, 0, srcCols - 1);
+                    aw0 = 1.0F;
+                }
+                const int sx1 = std::min(sx0 + 1, srcCols - 1);
+                const float aw1 = 1.0F - aw0;
+                const float* p00 = row0 + sx0 * 3;
+                const float* p01 = row0 + sx1 * 3;
+                const float* p10 = row1 + sx0 * 3;
+                const float* p11 = row1 + sx1 * 3;
+                float* out = dstRow + dx * 3;
+                for (int c = 0; c < 3; ++c) {
+                    const float top = p00[c] * aw0 + p01[c] * aw1;
+                    const float bottom = p10[c] * aw0 + p11[c] * aw1;
+                    out[c] = top * bw0 + bottom * bw1;
+                }
+            }
+        }
+    });
+}
 
 SoftwareRenderer::SoftwareRenderer() {
     // The table diameter is 2r+1: radiusPx is the outer support radius on both
@@ -169,28 +263,60 @@ void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat
                                std::max(1, (emission.rows + 3) / 4));
     const cv::Size eighthSize(std::max(1, (emission.cols + 7) / 8),
                               std::max(1, (emission.rows + 7) / 8));
-    cv::resize(emission, bloomQuarter_, quarterSize, 0.0, 0.0, cv::INTER_AREA);
+    const bool profiling = bloomProfiling_;
+    const auto downsampleStart = ProfClock::now();
+    if (emission.cols % 4 == 0 && emission.rows % 4 == 0) {
+        boxDownsample4x(emission, bloomQuarter_);
+    } else {
+        cv::resize(emission, bloomQuarter_, quarterSize, 0.0, 0.0, cv::INTER_AREA);
+    }
+    cv::resize(bloomQuarter_, bloomEighth_, eighthSize, 0.0, 0.0, cv::INTER_AREA);
+    if (profiling) {
+        bloomProfile_.downsampleMs += profileMs(downsampleStart);
+    }
 
     // The caller supplies an emissive-only buffer (never the finished camera
     // image), so ambient smoke and bright windows cannot become Bloom sources.
     const float radiusScale = 0.88F + 0.24F * std::clamp(strength, 0.0F, 1.5F);
+    const auto blurStart = ProfClock::now();
     cv::GaussianBlur(bloomQuarter_, bloomTight_, cv::Size(0, 0), 1.55F * radiusScale);
-
-    cv::resize(bloomQuarter_, bloomEighth_, eighthSize, 0.0, 0.0, cv::INTER_AREA);
-    cv::GaussianBlur(bloomEighth_, bloomWide_, cv::Size(0, 0), 2.35F * radiusScale);
-    cv::resize(bloomWide_, bloomWideQuarter_, quarterSize, 0.0, 0.0, cv::INTER_LINEAR);
-
     cv::resize(bloomEighth_, bloomSixteenth_,
                cv::Size(std::max(1, bloomEighth_.cols / 2),
                         std::max(1, bloomEighth_.rows / 2)),
                0.0, 0.0, cv::INTER_AREA);
+    cv::GaussianBlur(bloomEighth_, bloomWide_, cv::Size(0, 0), 2.35F * radiusScale);
     cv::GaussianBlur(bloomSixteenth_, bloomHaze_, cv::Size(0, 0), 2.25F * radiusScale);
-    cv::resize(bloomHaze_, bloomHazeQuarter_, quarterSize, 0.0, 0.0, cv::INTER_LINEAR);
+    if (profiling) {
+        bloomProfile_.blurMs += profileMs(blurStart);
+    }
 
-    cv::addWeighted(bloomTight_, 0.36F, bloomWideQuarter_, 0.40F, 0.0, bloomCombined_);
-    cv::addWeighted(bloomCombined_, 1.0F, bloomHazeQuarter_, 0.30F, 0.0, bloomCombined_);
-    bloomCombined_.convertTo(bloomHalfGlow_, CV_32FC3, strength * look::kBloomGain);
-    cv::resize(bloomHalfGlow_, glow, emission.size(), 0.0, 0.0, cv::INTER_LINEAR);
+    const auto combineStart = ProfClock::now();
+    cv::resize(bloomWide_, bloomWideQuarter_, quarterSize, 0.0, 0.0, cv::INTER_LINEAR);
+    cv::resize(bloomHaze_, bloomHazeQuarter_, quarterSize, 0.0, 0.0, cv::INTER_LINEAR);
+    // Fused quarter combine: (0.36*tight + 0.40*wide + 0.30*haze) * gain in one
+    // pass instead of two addWeighted round trips plus a convertTo pass.
+    const float bloomGain = strength * look::kBloomGain;
+    bloomHalfGlow_.create(quarterSize, CV_32FC3);
+    cv::parallel_for_(cv::Range(0, quarterSize.height), [&](const cv::Range& range) {
+        for (int y = range.start; y < range.end; ++y) {
+            const float* tight = bloomTight_.ptr<float>(y);
+            const float* wide = bloomWideQuarter_.ptr<float>(y);
+            const float* haze = bloomHazeQuarter_.ptr<float>(y);
+            float* out = bloomHalfGlow_.ptr<float>(y);
+            for (int x = 0; x < quarterSize.width * 3; ++x) {
+                out[x] = (0.36F * tight[x] + 0.40F * wide[x] + 0.30F * haze[x]) * bloomGain;
+            }
+        }
+    });
+    if (bloomHalfGlow_.cols * 4 == emission.cols && bloomHalfGlow_.rows * 4 == emission.rows) {
+        bilinearUpsample4x(bloomHalfGlow_, glow);
+    } else {
+        cv::resize(bloomHalfGlow_, glow, emission.size(), 0.0, 0.0, cv::INTER_LINEAR);
+    }
+    if (profiling) {
+        bloomProfile_.combineMs += profileMs(combineStart);
+        ++bloomProfile_.layers;
+    }
 }
 
 void SoftwareRenderer::drawGatherGlow(cv::Mat& foreground, cv::Mat& background,
@@ -377,6 +503,8 @@ void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
         }
         return value;
     };
+    const bool profiling = bloomProfiling_;
+    const auto compositeStart = ProfClock::now();
     cv::parallel_for_(cv::Range(0, bgrImage.rows), [&](const cv::Range& range) {
         for (int y = range.start; y < range.end; ++y) {
             const float* fgEmission = foregroundBuffer_.ptr<float>(y);
@@ -426,6 +554,9 @@ void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
             }
         }
     });
+    if (profiling) {
+        bloomProfile_.compositeMs += profileMs(compositeStart);
+    }
 }
 
 void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world) const {
@@ -484,6 +615,9 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         return;
     }
 
+    if (bloomProfiling_) {
+        ++bloomProfile_.frames;
+    }
     if (foregroundBuffer_.size() != bgrImage.size() || foregroundBuffer_.type() != CV_32FC3) {
         foregroundBuffer_.create(bgrImage.size(), CV_32FC3);
         backgroundBuffer_.create(bgrImage.size(), CV_32FC3);

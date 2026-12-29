@@ -218,6 +218,12 @@ if(BUILD_TESTING)
     target_link_libraries(aether_renderer_tests PRIVATE aether_vision)
     add_test(NAME aether_renderer_features COMMAND aether_renderer_tests)
 
+    add_executable(aether_close_range_roi_tests
+        tests/extreme_close_roi_tests.cpp
+    )
+    target_link_libraries(aether_close_range_roi_tests PRIVATE aether_vision)
+    add_test(NAME aether_close_range_roi COMMAND aether_close_range_roi_tests)
+
     add_executable(aether_local_grab_tests
         tests/local_grab_field_tests.cpp
     )

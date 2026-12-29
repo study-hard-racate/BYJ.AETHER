@@ -23,6 +23,21 @@ public:
     void render(cv::Mat& bgrImage, const ParticleWorld& world,
                 const VisualTuning& tuning, const cv::Mat& personAlpha) const;
 
+    // Opt-in per-segment timing of the software bloom chain. Benchmarks enable
+    // it around a fixed scene and read the accumulated averages afterwards;
+    // the flag and the counters add no measurable cost when left disabled.
+    struct BloomProfile {
+        double downsampleMs = 0.0;  // emission -> quarter / eighth / sixteenth
+        double blurMs = 0.0;        // three GaussianBlur passes per layer
+        double combineMs = 0.0;     // quarter combine, gain scale, full-res upscale
+        double compositeMs = 0.0;   // final composite pass (bloom add included)
+        int layers = 0;             // addBloom invocations (fg + bg)
+        int frames = 0;             // main-path renders counted
+    };
+    void setBloomProfiling(bool enabled) const { bloomProfiling_ = enabled; }
+    void resetBloomProfile() const { bloomProfile_ = BloomProfile{}; }
+    const BloomProfile& bloomProfile() const { return bloomProfile_; }
+
 private:
     struct Sprite {
         int diameter = 3;
@@ -74,8 +89,17 @@ private:
     mutable cv::Mat bloomSixteenth_;
     mutable cv::Mat bloomHaze_;
     mutable cv::Mat bloomHazeQuarter_;
-    mutable cv::Mat bloomCombined_;
     mutable cv::Mat bloomHalfGlow_;
+    mutable bool bloomProfiling_ = false;
+    mutable BloomProfile bloomProfile_;
 };
+
+// Exact-4x resize kernels for the two full-resolution bloom hops (frame ->
+// quarter source pyramid, quarter -> frame glow). OpenCV's 32f SIMD resize
+// specializations only cover 2x2 with 1 or 4 channels, so both hops otherwise
+// run its generic scalar filters. Declared at namespace scope for the
+// kernel-equivalence test in the close-range ROI suite.
+void boxDownsample4x(const cv::Mat& src, cv::Mat& dst);
+void bilinearUpsample4x(const cv::Mat& src, cv::Mat& dst);
 
 }  // namespace aether::particles

@@ -438,11 +438,15 @@ float4 PSFinal(FullscreenOut input) : SV_TARGET {
     };
     float3 foregroundBloom = 0.0;
     float3 backgroundBloom = 0.0;
-    [unroll] for (int r = 0; r < 4; ++r) {
-        [unroll] for (int tap = 0; tap < 8; ++tap) {
-            float2 offset = taps[tap] * radii[r] * texel;
-            foregroundBloom += ForegroundBloom0.SampleLevel(LinearSampler, input.uv + offset, 0).rgb * weights[r];
-            backgroundBloom += BackgroundBloom0.SampleLevel(LinearSampler, input.uv + offset, 0).rgb * weights[r];
+    // The 64-tap halo multiplies to exactly zero when bloom is disabled, so a
+    // uniform branch skips the sampling entirely at no visual cost.
+    [branch] if (bloomStrength > 0.002) {
+        [unroll] for (int r = 0; r < 4; ++r) {
+            [unroll] for (int tap = 0; tap < 8; ++tap) {
+                float2 offset = taps[tap] * radii[r] * texel;
+                foregroundBloom += ForegroundBloom0.SampleLevel(LinearSampler, input.uv + offset, 0).rgb * weights[r];
+                backgroundBloom += BackgroundBloom0.SampleLevel(LinearSampler, input.uv + offset, 0).rgb * weights[r];
+            }
         }
     }
     // Shared with the CPU renderer: same composite gain, same bloom multiplier
@@ -1184,8 +1188,17 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         impl_->backgroundBloomSource.srv.Get(), impl_->backgroundBloomSource.srv.Get(),
         impl_->backgroundBloomSource.srv.Get(),
     };
+    // Both bloom sources stay black when nothing emissive was drawn; the taps
+    // would sample black and multiply to zero either way, so the shader gets
+    // zero gain and skips them entirely with a bit-identical result.
+    const bool bloomSourcesEmpty = fgEnergy.empty() && bgEnergy.empty() &&
+                                   fgRibbons.empty() && bgRibbons.empty() &&
+                                   fgRings.empty() && bgRings.empty();
     impl_->updateConstants(static_cast<float>(width), static_cast<float>(height),
-                           0.0F, 0.0F, tuning.bloomStrength > 0.002F ? tuning.bloomStrength : 0.0F,
+                           0.0F, 0.0F,
+                           !bloomSourcesEmpty && tuning.bloomStrength > 0.002F
+                               ? tuning.bloomStrength
+                               : 0.0F,
                            &videoGrade, worldStats.impactPulse);
     D3D11_VIEWPORT fullViewport{};
     fullViewport.Width = static_cast<float>(width);
