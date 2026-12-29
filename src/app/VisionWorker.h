@@ -46,6 +46,8 @@ public:
     particles::VisualTuning visualTuning() const;
     void setDiagnosticsVisible(bool visible);
     bool diagnosticsVisible() const;
+    void setOneHandMode(bool enabled);
+    bool oneHandMode() const;
     void requestCalibrationCapture(gesture::HandPosture posture);
     void requestApplyCalibration();
     void requestResetCalibration();
@@ -106,6 +108,8 @@ private:
     std::atomic_bool diagnosticsVisible_{false};
     std::atomic<unsigned int> tuningRevision_{1U};
     std::atomic<int> calibrationCommand_{0};
+    std::atomic_bool oneHandMode_{false};
+    std::atomic<int> oneHandCommand_{0};
     std::atomic_bool displayFrameInFlight_{false};
     PerformanceTelemetry telemetry_;
 };

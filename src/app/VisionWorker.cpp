@@ -287,6 +287,14 @@ bool VisionWorker::diagnosticsVisible() const {
     return diagnosticsVisible_.load(std::memory_order_relaxed);
 }
 
+void VisionWorker::setOneHandMode(bool enabled) {
+    oneHandCommand_.store(enabled ? 2 : 1, std::memory_order_release);
+}
+
+bool VisionWorker::oneHandMode() const {
+    return oneHandMode_.load(std::memory_order_acquire);
+}
+
 void VisionWorker::requestCalibrationCapture(gesture::HandPosture posture) {
     int code = 0;
     switch (posture) {
@@ -513,6 +521,7 @@ void VisionWorker::run() {
         calibrationBaseline.flingSensitivity = currentTuning.flingSensitivity;
         gesture::GestureCalibrationSession calibration(calibrationBaseline);
         gesture::GestureConfig activeGestureConfig = calibrationBaseline;
+        activeGestureConfig.oneHandMode = oneHandMode_.load(std::memory_order_acquire);
         bool personalProfile = false;
         QString calibrationLoadError;
         gesture::CalibrationDataset loadedDataset;
@@ -837,6 +846,20 @@ void VisionWorker::run() {
                 }
             }
             failureStage = QStringLiteral("gesture state update");
+            const int oneHandCommand = oneHandCommand_.exchange(0, std::memory_order_acq_rel);
+            if (oneHandCommand != 0) {
+                const bool enabled = oneHandCommand == 2;
+                gestureEngine.setOneHandMode(enabled);
+                oneHandMode_.store(enabled, std::memory_order_release);
+                lastUnlocked = false;
+                const QString message =
+                    enabled ? QStringLiteral("单手模式已开启：单手即可解锁、握拳聚集、张掌爆炸与捏合抓取，请重新中性解锁。")
+                            : QStringLiteral("单手模式已关闭：已恢复双手分工，请重新中性解锁。");
+                emit statusMessage(message);
+                appendRunLog(config_.outputDir,
+                             enabled ? QStringLiteral("one-hand mode on")
+                                     : QStringLiteral("one-hand mode off"));
+            }
             const gesture::GestureSnapshot gestureState =
                 gestureEngine.update(gestureTimeSec, analysis.hands);
             for (const gesture::GestureEvent& event : gestureState.events) {
@@ -930,6 +953,7 @@ void VisionWorker::run() {
                         activeGestureConfig.flingSensitivity = currentTuning.flingSensitivity;
                         gestureEngine = gesture::GestureEngine(activeGestureConfig);
                         gestureEngine.setRolesSwapped(appliedRolesSwapped);
+                        gestureEngine.setOneHandMode(oneHandMode_.load(std::memory_order_acquire));
                         personalProfile = true;
                         emit calibrationProfileChanged(thresholdSummary(result.thresholds), true);
                         emitCalibrationStatus(
@@ -948,6 +972,7 @@ void VisionWorker::run() {
                 activeGestureConfig.flingSensitivity = currentTuning.flingSensitivity;
                 gestureEngine = gesture::GestureEngine(activeGestureConfig);
                 gestureEngine.setRolesSwapped(appliedRolesSwapped);
+                gestureEngine.setOneHandMode(oneHandMode_.load(std::memory_order_acquire));
                 personalProfile = false;
                 QString clearError;
                 if (!clearCalibrationDataset(&clearError)) {

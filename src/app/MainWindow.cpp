@@ -328,6 +328,9 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     const particles::VisualTuning tuning = loadVisualTuning();
     panel_->setVisualTuning(tuning);
     panel_->setVisualPreset(static_cast<int>(loadVisualPreset()));
+    const bool oneHandMode = loadOneHandMode();
+    panel_->setOneHandMode(oneHandMode);
+    worker_->setOneHandMode(oneHandMode);
     worker_->setVisualTuning(tuning);
     immersiveActive_ = tuning.immersivePresentation;
     applyPresentationState();
@@ -388,6 +391,13 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
         updateOnboardingCard();
         statusLabel_->setText(
             QStringLiteral("新手引导已重新开始：按提示依次完成四个动作，也可以随时跳过。"));
+    });
+    connect(panel_, &ControlPanel::oneHandModeChanged, this, [this](bool enabled) {
+        worker_->setOneHandMode(enabled);
+        saveOneHandMode(enabled);
+        statusLabel_->setText(
+            enabled ? QStringLiteral("单手模式已开启：单手完成解锁、聚集、爆炸与捏合抓取，请重新中性解锁。")
+                    : QStringLiteral("单手模式已关闭：恢复双手分工，请重新中性解锁。"));
     });
     connect(panel_, &ControlPanel::visualPresetRequested, this, [this](int presetCode) {
         const particles::VisualPreset preset =
@@ -463,6 +473,16 @@ void MainWindow::saveVisualPreset(particles::VisualPreset preset) {
     QSettings settings = visualSettings();
     settings.setValue(QStringLiteral("visual/preset"),
                       QString::fromLatin1(particles::visualPresetKey(preset)));
+}
+
+bool MainWindow::loadOneHandMode() {
+    QSettings settings = visualSettings();
+    return settings.value(QStringLiteral("gesture/oneHandMode"), false).toBool();
+}
+
+void MainWindow::saveOneHandMode(bool enabled) {
+    QSettings settings = visualSettings();
+    settings.setValue(QStringLiteral("gesture/oneHandMode"), enabled);
 }
 
 void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {

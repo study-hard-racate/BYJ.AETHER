@@ -733,6 +733,76 @@ void testCircleGesture() {
     require(!waved, "a back-and-forth wave was misread as a circle");
 }
 
+void testOneHandMode() {
+    // Default stays two-hand: one hand alone must not unlock.
+    GestureEngine twoHand;
+    double time = 0.0;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 15; ++i) {
+        snapshot = twoHand.update(time, {makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F)});
+        require(!snapshot.unlocked, "single hand unlocked the default two-hand mode");
+        time += 1.0 / 30.0;
+    }
+
+    GestureEngine solo;
+    solo.setOneHandMode(true);
+    require(solo.oneHandMode(), "one-hand mode flag did not stick");
+    time = 0.0;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F)});
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.unlocked, "one-hand mode did not unlock from a single relaxed hand");
+    require(snapshot.left.active == false,
+            "one-hand mode must present the single hand once, not twice");
+
+    bool gathered = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kFist, 740.0F, 360.0F)});
+        gathered = gathered || hasEvent(snapshot, GestureEventType::RightGatherStarted);
+        time += 1.0 / 30.0;
+    }
+    require(gathered && snapshot.mode == InteractionMode::RightGathering,
+            "one-hand mode did not gather with a single fist");
+
+    bool exploded = false;
+    bool wrongFreeze = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kOpen, 740.0F, 360.0F)});
+        exploded = exploded || hasEvent(snapshot, GestureEventType::RightReleaseExplode);
+        wrongFreeze = wrongFreeze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(exploded, "one-hand mode did not explode when the fist opened");
+    require(!wrongFreeze, "opening the gather hand also froze the one-hand scene");
+    require(snapshot.mode == InteractionMode::Idle,
+            "one-hand mode stayed stuck after the release");
+
+    // The same single hand can pinch for orbit / local grab.
+    bool pinched = false;
+    bool duplicated = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F)});
+        time += 1.0 / 30.0;
+    }
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kPinch, 740.0F, 360.0F)});
+        pinched = pinched || hasEvent(snapshot, GestureEventType::RightPinchStarted);
+        duplicated = duplicated || hasEvent(snapshot, GestureEventType::LeftPinchStarted);
+        time += 1.0 / 30.0;
+    }
+    require(pinched, "one-hand mode did not report the pinch gesture");
+    require(!duplicated, "one-hand mode emitted the pinch for both roles");
+
+    // Switching back restores two-hand behaviour.
+    solo.setOneHandMode(false);
+    for (int i = 0; i < 15; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F)});
+        require(!snapshot.unlocked, "two-hand mode re-unlocked from a single hand");
+        time += 1.0 / 30.0;
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -748,10 +818,12 @@ int main() {
         testExplicitRoleSwapMapsTrackedHands();
         testPrayerBridge();
         testCircleGesture();
+        testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
-                     "the prayer bridge gates and the circle gesture false-trigger cases.\n";
+                     "the prayer bridge gates, the circle gesture false-trigger cases and "
+                     "one-hand mode.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';

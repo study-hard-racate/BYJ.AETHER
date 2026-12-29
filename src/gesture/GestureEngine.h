@@ -25,6 +25,10 @@ public:
     bool rolesSwapped() const { return rolesSwapped_; }
     void setFlingSensitivity(float sensitivity);
     float flingSensitivity() const { return config_.flingSensitivity; }
+    // Switching modes always restarts the session so no half-finished two-hand
+    // state leaks into single-hand operation (and vice versa).
+    void setOneHandMode(bool enabled);
+    bool oneHandMode() const { return config_.oneHandMode; }
 
     const GestureConfig& config() const { return config_; }
 

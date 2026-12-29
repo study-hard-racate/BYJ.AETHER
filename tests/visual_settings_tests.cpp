@@ -97,8 +97,17 @@ int main(int argc, char** argv) {
         require(aether::app::MainWindow::loadVisualPreset() ==
                     aether::particles::VisualPreset::Nebula,
                 "a config without a preset key did not fall back to the nebula look");
+        require(aether::app::MainWindow::loadOneHandMode() == false,
+                "one-hand mode must default to off for a fresh config");
+        aether::app::MainWindow::saveOneHandMode(true);
+        require(aether::app::MainWindow::loadOneHandMode() == true,
+                "one-hand mode preference did not survive QSettings reload");
+        aether::app::MainWindow::saveOneHandMode(false);
+        require(aether::app::MainWindow::loadOneHandMode() == false,
+                "one-hand mode preference did not reset");
+
         std::cout << "Visual settings tests passed: advanced save/reload, legacy defaults, "
-                     "NaN fallback, range clamping and preset persistence.\n";
+                     "NaN fallback, range clamping, preset persistence and one-hand mode.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Visual settings test failed: " << exception.what() << '\n';

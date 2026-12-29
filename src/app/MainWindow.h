@@ -30,6 +30,8 @@ public:
     static void saveVisualTuning(const particles::VisualTuning& tuning);
     static particles::VisualPreset loadVisualPreset();
     static void saveVisualPreset(particles::VisualPreset preset);
+    static bool loadOneHandMode();
+    static void saveOneHandMode(bool enabled);
 
 protected:
     void closeEvent(QCloseEvent* event) override;

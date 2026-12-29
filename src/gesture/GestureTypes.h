@@ -120,6 +120,9 @@ struct GestureConfig {
     double circleCooldownSec = 1.30;
     int circleMinSamples = 10;
 
+    // Single-hand operation. Off by default so two-hand behaviour is unchanged.
+    bool oneHandMode = false;
+
     // Personal calibration nudges these feature boundaries while the finger
     // count / straightness structure stays fixed. Defaults match the original
     // hand-authored classifier.

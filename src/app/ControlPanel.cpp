@@ -139,6 +139,11 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("重新播放四步上手引导：放松解锁 → 握拳聚集 → 张掌爆炸 → 冻结捏合"));
     onboardingButton_->setCursor(Qt::PointingHandCursor);
     reliabilityLayout->addWidget(onboardingButton_);
+    oneHandCheck_ = new QCheckBox(QStringLiteral("单手模式 · 单手完成全部动作"), reliabilityCard);
+    oneHandCheck_->setToolTip(QStringLiteral(
+        "开启后一只手即可解锁、握拳聚集、张掌爆炸与捏合抓取；关闭恢复双手分工。"
+        "切换模式后需要重新中性解锁。"));
+    reliabilityLayout->addWidget(oneHandCheck_);
     root->addWidget(reliabilityCard);
 
     auto* visualCard = new QFrame(this);
@@ -438,8 +443,7 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         if (updating_ || index < 0) return;
         emit visualPresetRequested(presetCombo_->itemData(index).toInt());
     });
-    connect(screenshotCheck_, &QCheckBox::toggled, this, [this](bool checked) {
-        screenshotStatus_->setText(checked
+    connect(screenshotCheck_, &QCheckBox::toggled, this, [this](bool checked) {        screenshotStatus_->setText(checked
                                        ? QStringLiteral("本次运行截图保存：正在开启…")
                                        : QStringLiteral("本次运行截图保存：正在停止并等待已开始的写入…"));
         emit screenshotSavingChanged(checked);
@@ -450,6 +454,10 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
             this, &ControlPanel::operationGuideRequested);
     connect(onboardingButton_, &QPushButton::clicked,
             this, &ControlPanel::onboardingRequested);
+    connect(oneHandCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (updating_) return;
+        emit oneHandModeChanged(checked);
+    });
     connect(applyButton_, &QPushButton::clicked, this, &ControlPanel::applyCalibrationRequested);
     connect(resetButton_, &QPushButton::clicked, this, &ControlPanel::resetCalibrationRequested);
     setVisualTuning(tuning_);
@@ -552,6 +560,15 @@ void ControlPanel::setVisualPreset(int presetCode) {
     updating_ = true;
     presetCombo_->setCurrentIndex(
         std::max(0, presetCombo_->findData(presetCode)));
+    updating_ = false;
+}
+
+void ControlPanel::setOneHandMode(bool enabled) {
+    if (oneHandCheck_ == nullptr) {
+        return;
+    }
+    updating_ = true;
+    oneHandCheck_->setChecked(enabled);
     updating_ = false;
 }
 
