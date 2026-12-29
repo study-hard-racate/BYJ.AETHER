@@ -129,6 +129,39 @@ void drawPrayerHint(cv::Mat& bgrImage, const gesture::PrayerState& prayer,
                 color, lineThickness, cv::LINE_AA);
 }
 
+// Diagnostics-only line for the circle gesture. Shown once a plausible loop is
+// in progress or when a mode gate blocks it, so an idle hand stays silent.
+void drawCircleHint(cv::Mat& bgrImage, const gesture::CircleState& circle,
+                    int lineThickness, double fontScale) {
+    const bool actionable = circle.block == gesture::CircleBlock::Gathering ||
+                            circle.block == gesture::CircleBlock::Cooldown ||
+                            circle.block == gesture::CircleBlock::Prayer;
+    if (!circle.candidate && !actionable) {
+        return;
+    }
+    std::string text;
+    cv::Scalar color(255, 235, 120);
+    if (circle.block == gesture::CircleBlock::None) {
+        text = cv::format("CIRCLE RING %.1f turns", circle.turns);
+        color = cv::Scalar(130, 255, 190);
+    } else if (actionable) {
+        text = cv::format("CIRCLE: %s", gesture::toString(circle.block));
+        color = cv::Scalar(150, 210, 255);
+    } else {
+        text = cv::format("CIRCLE %.0f%% | %.1f turns", circle.progress * 100.0F, circle.turns);
+    }
+    const cv::Point origin(14, std::max(20, bgrImage.rows - 72));
+    const cv::Size bounds = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX,
+                                            fontScale * 1.05, lineThickness + 3, nullptr);
+    const cv::Rect shade(8, origin.y - bounds.height - 8,
+                         std::min(bgrImage.cols - 16, bounds.width + 20), bounds.height + 15);
+    if (shade.width > 0 && shade.height > 0 && shade.br().y < bgrImage.rows) {
+        cv::rectangle(bgrImage, shade, cv::Scalar(10, 18, 28), cv::FILLED);
+    }
+    cv::putText(bgrImage, text, origin, cv::FONT_HERSHEY_SIMPLEX, fontScale * 1.05,
+                color, lineThickness, cv::LINE_AA);
+}
+
 void drawGuidance(const cv::Mat& image, cv::Mat& bgrImage,
                   const gesture::GestureGuidanceState& guidance,
                   int lineThickness, double fontScale) {    std::string text;
@@ -222,6 +255,7 @@ void drawOverlay(cv::Mat& bgrImage, const FrameAnalysis& analysis,
         drawPalmTracker(bgrImage, gesture->right, gesture->guidance,
                         lineThickness, fontScale);
         drawGuidance(bgrImage, bgrImage, gesture->guidance, lineThickness, fontScale);
+        drawCircleHint(bgrImage, gesture->circle, lineThickness, fontScale);
         drawPrayerHint(bgrImage, gesture->prayer, lineThickness, fontScale);
     }
 

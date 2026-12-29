@@ -81,8 +81,15 @@ private:
     void clearSessionStateKeepTrackers();
     MotionWindow queryMotionWindow(const SideTracker& tracker,
                                     double endTimeSec) const;
-    bool detectCircleTrace(const SideTracker& tracker, double nowSec, float& turns,
-                           int& direction) const;
+    struct CircleTrace {
+        bool detected = false;
+        bool candidate = false;
+        float turns = 0.0F;
+        float progress = 0.0F;
+        int direction = 1;
+        CircleBlock block = CircleBlock::None;
+    };
+    CircleTrace analyzeCircleTrace(const SideTracker& tracker, double nowSec) const;
     double postureHoldSeconds(HandPosture posture) const;
     std::array<const HandLandmarks*, 2> assignHands(
         const std::vector<HandLandmarks>& hands) const;
@@ -99,6 +106,8 @@ private:
     bool prayerActive_ = false;
     double prayerStartSec_ = -1.0;
     float prayerCompression_ = 0.0F;
+    float prayerGapRecent_ = -1.0F;
+    double prayerGapSampleSec_ = -1.0;
     double lastCircleSec_ = -1.0;
 };
 

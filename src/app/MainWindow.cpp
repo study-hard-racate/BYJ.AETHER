@@ -607,7 +607,8 @@ void MainWindow::updateOnboardingCard() {
         case OnboardingCoach::Step::FreezePinch:
             title = QStringLiteral("④ 捏合 · 冻结与环视");
             detail = QStringLiteral(
-                "另一只手捏合即可冻结时间；捏合拖动可以环视，再次张掌恢复。");
+                "另一只手捏合即可冻结时间；捏合拖动可以环视，握拳恢复。"
+                "解锁后还可双掌贴合进入光桥、食指画一圈生成星环。");
             break;
         case OnboardingCoach::Step::Completed:
             onboardingCard_->hide();

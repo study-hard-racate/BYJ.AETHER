@@ -55,6 +55,20 @@ const char* toString(PrayerBlock block) {
     }
 }
 
+const char* toString(CircleBlock block) {
+    switch (block) {
+        case CircleBlock::MissingHands: return "show one hand";
+        case CircleBlock::TooShort: return "keep drawing";
+        case CircleBlock::Radius: return "draw a bigger loop";
+        case CircleBlock::Shape: return "draw a round loop, not a swipe";
+        case CircleBlock::Sweep: return "close the loop";
+        case CircleBlock::Gathering: return "release the fist first";
+        case CircleBlock::Prayer: return "palms are bridging";
+        case CircleBlock::Cooldown: return "just did one, wait a moment";
+        case CircleBlock::None: default: return "ok";
+    }
+}
+
 const char* toString(GestureEventType type) {    switch (type) {
         case GestureEventType::Unlocked: return "Unlocked";
         case GestureEventType::RightGatherStarted: return "RightGatherStarted";

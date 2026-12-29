@@ -70,6 +70,8 @@ void GestureEngine::clearSessionStateKeepTrackers() {
     prayerActive_ = false;
     prayerStartSec_ = -1.0;
     prayerCompression_ = 0.0F;
+    prayerGapRecent_ = -1.0F;
+    prayerGapSampleSec_ = -1.0;
     for (SideTracker* tracker : {&left_, &right_}) {
         tracker->pendingPosture = HandPosture::Unknown;
         tracker->confirmedPosture = HandPosture::Unknown;
@@ -406,8 +408,11 @@ MotionWindow GestureEngine::queryMotionWindow(const SideTracker& tracker,
     return window;
 }
 
-bool GestureEngine::detectCircleTrace(const SideTracker& tracker, double nowSec, float& turns,
-                                      int& direction) const {
+GestureEngine::CircleTrace GestureEngine::analyzeCircleTrace(const SideTracker& tracker,
+                                                             double nowSec) const {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kTwoPi = 6.28318530717958647692;
+    CircleTrace trace;
     const double windowStart = nowSec - config_.circleWindowSec;
     std::vector<cv::Point2f> points;
     std::vector<float> widths;
@@ -419,7 +424,8 @@ bool GestureEngine::detectCircleTrace(const SideTracker& tracker, double nowSec,
         widths.push_back(sample.palmWidthPx);
     }
     if (static_cast<int>(points.size()) < config_.circleMinSamples) {
-        return false;
+        trace.block = CircleBlock::TooShort;
+        return trace;
     }
 
     cv::Point2f centroid(0.0F, 0.0F);
@@ -448,11 +454,11 @@ bool GestureEngine::detectCircleTrace(const SideTracker& tracker, double nowSec,
                                         static_cast<double>(delta.x));
         if (havePrevious) {
             double step = angle - previousAngle;
-            while (step > 3.14159265358979323846) {
-                step -= 6.28318530717958647692;
+            while (step > kPi) {
+                step -= kTwoPi;
             }
-            while (step < -3.14159265358979323846) {
-                step += 6.28318530717958647692;
+            while (step < -kPi) {
+                step += kTwoPi;
             }
             sweep += step;
             absoluteSweep += std::abs(step);
@@ -468,55 +474,68 @@ bool GestureEngine::detectCircleTrace(const SideTracker& tracker, double nowSec,
     const float averageWidth =
         std::max(1.0F, std::accumulate(widths.begin(), widths.end(), 0.0F) /
                            static_cast<float>(widths.size()));
+    const double completedTurns = std::abs(sweep) / kTwoPi;
+    trace.turns = static_cast<float>(completedTurns);
+    trace.direction = sweep >= 0.0 ? 1 : -1;
 
     if (meanRadius / averageWidth < config_.circleMinRadiusPalmWidths) {
-        return false;
+        trace.block = CircleBlock::Radius;
+        return trace;
     }
     if (variation > config_.circleMaxRadiusVariation) {
-        return false;
-    }
-    // A closed loop travels roughly its own circumference. A straight swipe only
-    // covers a diameter, so this ratio keeps swipes out even when smoothing adds
-    // a small arc at the start.
-    const double circumference = 6.28318530717958647692 * meanRadius;
-    if (circumference <= 1.0e-3) {
-        return false;
-    }
-    const double pathRatio = pathLength / circumference;
-    if (pathRatio < 0.60 || pathRatio > 1.75) {
-        return false;
+        trace.block = CircleBlock::Shape;
+        return trace;
     }
     if (absoluteSweep < 1.0e-4) {
-        return false;
+        trace.block = CircleBlock::Shape;
+        return trace;
     }
-    // Net sweep has to dominate the absolute sweep, otherwise a straight swipe
-    // or a back-and-forth wave would accumulate zero turns and pass the rest.
+    // Net sweep has to dominate the absolute sweep: a straight swipe or a
+    // back-and-forth wave accumulates near-zero turns and is rejected here.
     if (std::abs(sweep) / absoluteSweep < 0.72) {
-        return false;
+        trace.block = CircleBlock::Shape;
+        return trace;
     }
-    // A real loop sweeps around the centroid, so every quadrant carries samples.
-    // Straight swipes, waves along one axis and tremor bursts only ever touch two
-    // quadrants even when smoothing bends the first frames into a small arc.
+    // A closed loop visits every quadrant; swipes and in-place tremor do not.
     int quadrantCounts[4] = {0, 0, 0, 0};
     for (const cv::Point2f& point : points) {
         const cv::Point2f delta = point - centroid;
         const int quadrant = (delta.x >= 0.0F ? 0 : 1) + (delta.y >= 0.0F ? 0 : 2);
         ++quadrantCounts[quadrant];
     }
-    const int minimumQuadrantSamples = std::max(
-        2, static_cast<int>(std::lround(sampleCount * 0.10)));
+    const int minimumQuadrantSamples =
+        std::max(2, static_cast<int>(std::lround(sampleCount * 0.04)));
     for (int quadrant = 0; quadrant < 4; ++quadrant) {
         if (quadrantCounts[quadrant] < minimumQuadrantSamples) {
-            return false;
+            trace.block = CircleBlock::Shape;
+            return trace;
         }
     }
-    const double completedTurns = std::abs(sweep) / 6.28318530717958647692;
-    if (completedTurns < config_.circleMinTurns) {
-        return false;
+    // Path length per turn must match the drawn circumference. Hand-drawn loops
+    // are irregular, so this stays deliberately loose (~0.55 of a turn).
+    const double circumference = kTwoPi * meanRadius;
+    if (circumference > 1.0e-3) {
+        const double pathRatio = pathLength / circumference;
+        if (std::abs(pathRatio - completedTurns) > 0.55) {
+            trace.block = CircleBlock::Shape;
+            return trace;
+        }
     }
-    turns = static_cast<float>(completedTurns);
-    direction = sweep >= 0.0 ? 1 : -1;
-    return true;
+    if (completedTurns < config_.circleMinTurns) {
+        trace.block = CircleBlock::Sweep;
+        trace.progress = static_cast<float>(
+            std::clamp(completedTurns / std::max(1.0e-3, config_.circleMinTurns), 0.0, 1.0));
+        trace.candidate = trace.progress >= 0.25F;
+        return trace;
+    }
+    if (completedTurns > config_.circleMaxTurns) {
+        trace.block = CircleBlock::Shape;
+        return trace;
+    }
+    trace.detected = true;
+    trace.candidate = true;
+    trace.progress = 1.0F;
+    return trace;
 }
 
 GestureSnapshot GestureEngine::update(double timestampSec,
@@ -655,6 +674,20 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     // Suppresses the freeze rule whenever the two palms are simply together.
     const bool prayerNear = prayerPosture && prayerDistance;
 
+    // Wider approach zone: palms that are already close, or that are closing
+    // fast, take priority over the freeze rule. Opening the left palm while
+    // bringing the right one in is exactly how a real prayer pose starts, so
+    // freezing there would lock the user out of the bridge for good.
+    if (prayerGapSampleSec_ < 0.0 || timestampSec - prayerGapSampleSec_ >= 0.30) {
+        prayerGapRecent_ = prayerGap;
+        prayerGapSampleSec_ = timestampSec;
+    }
+    const bool prayerClosing =
+        prayerGapRecent_ > 0.0F && (prayerGapRecent_ - prayerGap) >= 0.45F;
+    const bool prayerApproach =
+        prayerPosture &&
+        (prayerGap <= static_cast<float>(config_.prayerApproachGapPalmWidths) || prayerClosing);
+
     PrayerBlock prayerBlock = PrayerBlock::None;
     if (soloAliased) {
         // One-hand mode has no second palm by design, so keep the hint silent.
@@ -744,7 +777,7 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         if (controlSideTransition.changed) {
             if (controlSideTransition.to == HandPosture::Open &&
                 controlSideTransition.from != HandPosture::Open &&
-                mode_ != InteractionMode::Frozen && !prayerNear && !releaseConsumed) {
+                mode_ != InteractionMode::Frozen && !prayerApproach && !releaseConsumed) {
                 mode_ = InteractionMode::Frozen;
                 snapshot.events.push_back(
                     {GestureEventType::LeftFreeze, timestampSec,
@@ -760,8 +793,29 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             }
         }
 
+        // The bridge outranks an existing freeze: if both palms come together,
+        // thaw automatically instead of making the user fist first. Freezing with
+        // one lone palm keeps working because this needs both palms in the band.
+        if (mode_ == InteractionMode::Frozen && prayerNear) {
+            mode_ = InteractionMode::Idle;
+            snapshot.events.push_back(
+                {GestureEventType::LeftUnfreeze, timestampSec, ReleaseIntent::None, {}});
+        }
+
         if (mode_ == InteractionMode::RightGathering && !actionSide.active) {
             mode_ = InteractionMode::Idle;
+        }
+    }
+
+    // Mode-dependent prayer gate, recomputed after the freeze/gather rules so an
+    // automatic thaw can turn into a bridge on the very same frame.
+    if (!soloAliased && prayerHands && prayerPosture && prayerDistance) {
+        if (mode_ == InteractionMode::Frozen) {
+            prayerBlock = PrayerBlock::Frozen;
+        } else if (mode_ == InteractionMode::RightGathering) {
+            prayerBlock = PrayerBlock::Gathering;
+        } else {
+            prayerBlock = PrayerBlock::None;
         }
     }
 
@@ -825,24 +879,46 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     snapshot.prayer.holdProgress = prayerHoldProgress;
     snapshot.prayer.block = prayerBlock;
     snapshot.prayer.bothHands = prayerHands;
+    snapshot.prayer.approach = prayerApproach;
 
-    // Circle gesture: reuses the tracked index-fingertip trail. Idle only, so it
-    // can never fire during a gather, a freeze or a prayer bridge, and a cooldown
-    // stops one loop from spawning several rings.
-    if (unlocked_ && !prayerActive_ && mode_ == InteractionMode::Idle &&
-        actionSide.active) {
+    // Circle gesture: reuses the tracked index-fingertip trail of whichever hand
+    // is actually drawing. Freezing does not block it (the user often freezes
+    // first), only a gather or an active bridge does.
+    if (unlocked_ && !prayerActive_) {
+        const CircleTrace controlTrace = analyzeCircleTrace(controlSide, timestampSec);
+        const CircleTrace actionTrace =
+            soloMode ? CircleTrace{} : analyzeCircleTrace(actionSide, timestampSec);
+        const bool useControl = controlTrace.turns >= actionTrace.turns;
+        const CircleTrace& trace = useControl ? controlTrace : actionTrace;
+        const bool anyHand = soloMode || controlSide.active || actionSide.active;
+
         const bool cooling = lastCircleSec_ >= 0.0 &&
                              timestampSec - lastCircleSec_ < config_.circleCooldownSec;
-        float turns = 0.0F;
-        int direction = 1;
-        if (!cooling && detectCircleTrace(actionSide, timestampSec, turns, direction)) {
+        CircleBlock block = trace.block;
+        if (!anyHand && block == CircleBlock::None) {
+            block = CircleBlock::MissingHands;
+        }
+        if (mode_ == InteractionMode::RightGathering) {
+            block = CircleBlock::Gathering;
+        } else if (cooling && trace.detected) {
+            block = CircleBlock::Cooldown;
+        }
+        snapshot.circle.turns = trace.turns;
+        snapshot.circle.direction = trace.direction;
+        snapshot.circle.candidate = trace.candidate || trace.detected;
+        snapshot.circle.progress = trace.progress;
+        snapshot.circle.block = block;
+        const bool modeAllows = mode_ == InteractionMode::Idle ||
+                                mode_ == InteractionMode::Frozen;
+        if (trace.detected && modeAllows && !cooling) {
             lastCircleSec_ = timestampSec;
             GestureEvent event;
             event.type = GestureEventType::CircleSwept;
             event.timestampSec = timestampSec;
-            event.circleTurns = turns;
-            event.circleDirection = direction;
+            event.circleTurns = trace.turns;
+            event.circleDirection = trace.direction;
             snapshot.events.push_back(event);
+            snapshot.circle.block = CircleBlock::None;
         }
     }
 

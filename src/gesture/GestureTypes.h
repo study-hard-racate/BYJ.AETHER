@@ -86,6 +86,29 @@ enum class PrayerBlock {
     Gathering,
 };
 
+// Why the circle gesture is (not) firing right now. Diagnostic only.
+enum class CircleBlock {
+    None = 0,
+    MissingHands,
+    TooShort,
+    Radius,
+    Shape,
+    Sweep,
+    Gathering,
+    Prayer,
+    Cooldown,
+};
+
+// Live circle-gesture diagnostics so the overlay can show progress and the gate
+// that is blocking a real fingertip loop.
+struct CircleState {
+    bool candidate = false;
+    float turns = 0.0F;
+    float progress = 0.0F;
+    int direction = 1;
+    CircleBlock block = CircleBlock::None;
+};
+
 // Two-palm bridge state. Kept separate from InteractionMode so gather/freeze
 // stay untouched, while the exclusivity rules live in the engine.
 struct PrayerState {
@@ -100,6 +123,8 @@ struct PrayerState {
     PrayerBlock block = PrayerBlock::None;
     // Both palms usable this frame (or held through a short occlusion).
     bool bothHands = false;
+    // Palms inside the wide approach zone (or closing fast): freeze yields here.
+    bool approach = false;
 };
 
 struct GestureConfig {
@@ -128,15 +153,19 @@ struct GestureConfig {
     // Stays below neutralSeparationPalmWidths (1.0) so the unlock pose can never
     // look like a bridge, while still covering palms that are merely close.
     double prayerMaxGapPalmWidths = 0.90;
+    // Wider zone in which the two palms are considered "coming together", so the
+    // bridge wins over the freeze rule before the gaps close fully.
+    double prayerApproachGapPalmWidths = 2.40;
     double prayerHandGraceSec = 0.30;
     double prayerCompressionSec = 0.55;
 
-    // Circle gesture: the index fingertip loop has to close inside the analysis
-    // window before it counts, which is what keeps swipes and tremor out.
-    double circleWindowSec = 0.85;
-    double circleMinTurns = 0.82;
-    double circleMinRadiusPalmWidths = 0.22;
-    double circleMaxRadiusVariation = 0.45;
+    // Circle gesture: a real fingertip loop takes 0.6-1.2 s, so the window has to
+    // cover a full lap plus the closing arc. Shape gates reject swipes/tremor.
+    double circleWindowSec = 1.35;
+    double circleMinTurns = 0.75;
+    double circleMaxTurns = 3.00;
+    double circleMinRadiusPalmWidths = 0.20;
+    double circleMaxRadiusVariation = 0.55;
     double circleCooldownSec = 1.30;
     int circleMinSamples = 10;
 
@@ -215,6 +244,7 @@ struct GestureSnapshot {
     HandSnapshot right;
     GestureGuidanceState guidance;
     PrayerState prayer;
+    CircleState circle;
     std::vector<GestureEvent> events;
 };
 
@@ -223,6 +253,8 @@ const char* toString(InteractionMode mode);
 const char* toString(GestureEventType type);
 // Short diagnostics label for the prayer bridge gate that is currently blocking.
 const char* toString(PrayerBlock block);
+// Short diagnostics label for the circle gesture gate that is currently blocking.
+const char* toString(CircleBlock block);
 const char* toString(ReleaseIntent intent);
 const char* toString(GestureGuidance guidance);
 

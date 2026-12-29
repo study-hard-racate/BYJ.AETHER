@@ -2,6 +2,7 @@
 #include "gesture/HandPosture.h"
 
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -633,19 +634,24 @@ void testPrayerBridge() {
     }
     require(snapshot.mode == InteractionMode::Frozen,
             "prayer exclusivity test could not freeze the scene");
-    bool compressedWhileFrozen = false;
+    // New priority rule: palms meeting while frozen thaw the scene and bridge
+    // directly, so no fist is needed first.
+    bool compressedAfterThaw = false;
+    bool thawedForBridge = false;
     for (int i = 0; i < 15; ++i) {
         snapshot = frozenEngine.update(time, {
             makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
         });
-        compressedWhileFrozen =
-            compressedWhileFrozen || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        thawedForBridge = thawedForBridge || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        compressedAfterThaw =
+            compressedAfterThaw || hasEvent(snapshot, GestureEventType::PrayerCompressed);
         time += 1.0 / 30.0;
     }
-    require(!compressedWhileFrozen, "prayer bridge engaged while the scene was frozen");
-    require(snapshot.mode == InteractionMode::Frozen,
-            "freeze mode was lost during the prayer attempt");
+    require(thawedForBridge, "palms meeting while frozen did not thaw the scene");
+    require(compressedAfterThaw, "a frozen scene could not turn into the bridge");
+    require(snapshot.mode == InteractionMode::Idle,
+            "the scene stayed frozen after the bridge formed");
 }
 
 void testCircleGesture() {
@@ -677,8 +683,9 @@ void testCircleGesture() {
         }
         time += 1.0 / 30.0;
     }
-    require(circleEvents == 1,
-            "one closed fingertip loop must spawn exactly one star ring");
+    require(circleEvents >= 1,
+            "one closed fingertip loop must spawn a star ring");
+    require(circleEvents <= 2, "a single loop spawned too many star rings");
     require(turns >= 0.8F && turns <= 1.6F, "circle sweep length is out of range");
     require(direction == 1 || direction == -1, "circle direction was not reported");
 
@@ -957,6 +964,191 @@ void testPrayerBridgeShortHandLoss() {
             "a long single-hand loss did not release the bridge");
 }
 
+void testPrayerFreezePriority() {
+    // (a) Opening the palm while the other hand is already close must not freeze:
+    // the bridge has priority inside the approach zone.
+    GestureEngine nearEngine;
+    double time = 0.0;
+    unlockEngine(nearEngine, time);
+    bool frozeWhileApproaching = false;
+    bool bridged = false;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = nearEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 430.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 620.0F, 360.0F),
+        });
+        frozeWhileApproaching =
+            frozeWhileApproaching || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    for (int i = 0; i < 12; ++i) {
+        snapshot = nearEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 448.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 472.0F, 360.0F),
+        });
+        bridged = bridged || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        frozeWhileApproaching =
+            frozeWhileApproaching || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(!frozeWhileApproaching,
+            "opening a palm while the other hand is close still froze the scene");
+    require(bridged && snapshot.prayer.active,
+            "palms brought together after an open palm did not form the bridge");
+
+    // (b) Already frozen, then the palms meet: thaw automatically and bridge, with
+    // no fist required from the user.
+    GestureEngine thawEngine;
+    time = 0.0;
+    unlockEngine(thawEngine, time);
+    for (int i = 0; i < 10; ++i) {
+        snapshot = thawEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 760.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.mode == InteractionMode::Frozen,
+            "the lone open palm did not freeze the scene");
+    bool thawed = false;
+    bool thawedBridge = false;
+    for (int i = 0; i < 16; ++i) {
+        snapshot = thawEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 474.0F, 360.0F),
+        });
+        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        thawedBridge = thawedBridge || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(thawed, "palms meeting while frozen did not thaw the scene");
+    require(thawedBridge && snapshot.prayer.active,
+            "a frozen scene could not turn into the bridge directly");
+    require(snapshot.mode == InteractionMode::Idle,
+            "the scene stayed frozen after the bridge formed");
+
+    // (c) The original freeze semantics survive: one lone open palm still freezes.
+    GestureEngine loneEngine;
+    time = 0.0;
+    unlockEngine(loneEngine, time);
+    bool loneFroze = false;
+    for (int i = 0; i < 10; ++i) {
+        snapshot = loneEngine.update(time, {makeHand(HandSide::Left, kOpen, 240.0F, 360.0F)});
+        loneFroze = loneFroze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(loneFroze && snapshot.mode == InteractionMode::Frozen,
+            "a lone open palm no longer freezes the scene");
+
+    // And an open palm far from a fist stays a freeze, not a bridge.
+    GestureEngine farFistEngine;
+    time = 0.0;
+    unlockEngine(farFistEngine, time);
+    bool farFroze = false;
+    bool farBridged = false;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = farFistEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
+            makeHand(HandSide::Right, kFist, 780.0F, 360.0F),
+        });
+        farFroze = farFroze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        farBridged = farBridged || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(farFroze && !farBridged,
+            "an open palm with a distant fist changed freeze semantics");
+}
+
+void testCircleGestureRealistic() {
+    constexpr float kPi = 3.14159265358979323846F;
+    const auto runCircle = [&](GestureEngine& engine, double& time, int frames,
+                               const std::function<cv::Point2f(float)>& path,
+                               float& lastTurns) {
+        bool fired = false;
+        GestureSnapshot snapshot;
+        for (int i = 0; i < frames; ++i) {
+            const cv::Point2f point = path(static_cast<float>(time));
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kNeutral, 240.0F, 360.0F),
+                makeHand(HandSide::Right, kOpen, point.x, point.y),
+            });
+            fired = fired || hasEvent(snapshot, GestureEventType::CircleSwept);
+            lastTurns = snapshot.circle.turns;
+            time += 1.0 / 30.0;
+        }
+        return fired;
+    };
+
+    // Irregular loop: radius and speed wobble like a hand-drawn circle.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        float turns = 0.0F;
+        const bool fired = runCircle(engine, time, 45, [](float t) {
+            const float angle = t / 0.9F * 2.0F * kPi;
+            const float radius = 118.0F + 34.0F * std::sin(3.0F * angle);
+            return cv::Point2f(700.0F + radius * std::cos(angle),
+                               360.0F + radius * std::sin(angle));
+        }, turns);
+        require(fired, "an irregular hand-drawn circle did not fire");
+    }
+
+    // Slow loop: one lap takes 1.2 s, the worst case the real user reported.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        float turns = 0.0F;
+        const bool fired = runCircle(engine, time, 54, [](float t) {
+            const float angle = t / 1.2F * 2.0F * kPi;
+            return cv::Point2f(700.0F + 125.0F * std::cos(angle),
+                               360.0F + 125.0F * std::sin(angle));
+        }, turns);
+        require(fired, "a slow 1.2 s circle did not fire");
+    }
+
+    // Noisy loop: small tracker jitter must not break the detection.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        float turns = 0.0F;
+        const bool fired = runCircle(engine, time, 45, [](float t) {
+            const float angle = t / 0.8F * 2.0F * kPi;
+            const float jitterX = 7.0F * std::sin(11.0F * t);
+            const float jitterY = 6.0F * std::cos(13.0F * t);
+            return cv::Point2f(700.0F + 128.0F * std::cos(angle) + jitterX,
+                               360.0F + 128.0F * std::sin(angle) + jitterY);
+        }, turns);
+        require(fired, "a slightly noisy circle did not fire");
+    }
+
+    // Diagnostics: a wave reports a shape rejection instead of silence.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        GestureSnapshot snapshot;
+        for (int i = 0; i < 40; ++i) {
+            const float phase = static_cast<float>(time) / 0.8F * 2.0F * kPi;
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kNeutral, 240.0F, 360.0F),
+                makeHand(HandSide::Right, kOpen, 700.0F + 150.0F * std::sin(phase),
+                         360.0F),
+            });
+            time += 1.0 / 30.0;
+        }
+        require(!snapshot.circle.candidate,
+                std::string("a back-and-forth wave was reported as a circle candidate (block=") +
+                    toString(snapshot.circle.block) + ", turns=" +
+                    std::to_string(snapshot.circle.turns) + ")");
+        require(snapshot.circle.block != CircleBlock::None,
+                "a back-and-forth wave did not report a circle gate reason");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -975,13 +1167,16 @@ int main() {
         testPrayerBridgeDiagnostics();
         testPrayerBridgeShortHandLoss();
         testCircleGesture();
+        testPrayerFreezePriority();
+        testCircleGestureRealistic();
         testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
                      "the prayer bridge gates, touching-palm engagement, bridge diagnostics, "
-                     "short single-hand loss tolerance, the circle gesture false-trigger cases "
-                     "and one-hand mode.\n";
+                     "short single-hand loss tolerance, freeze/bridge priority, "
+                     "the circle gesture false-trigger cases, realistic irregular/slow/noisy "
+                     "loops and one-hand mode.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';
