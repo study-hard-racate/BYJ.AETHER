@@ -71,6 +71,8 @@ enum class GestureEventType {
     PrayerCompressed,
     // Palms separated again; the stored charge is released.
     PrayerReleased,
+    // Index fingertip traced a closed loop; spawns a vortex / star ring.
+    CircleSwept,
 };
 
 // Two-palm bridge state. Kept separate from InteractionMode so gather/freeze
@@ -108,6 +110,15 @@ struct GestureConfig {
     double prayerMinGapPalmWidths = 0.30;
     double prayerMaxGapPalmWidths = 1.05;
     double prayerCompressionSec = 0.55;
+
+    // Circle gesture: the index fingertip loop has to close inside the analysis
+    // window before it counts, which is what keeps swipes and tremor out.
+    double circleWindowSec = 0.85;
+    double circleMinTurns = 0.82;
+    double circleMinRadiusPalmWidths = 0.22;
+    double circleMaxRadiusVariation = 0.45;
+    double circleCooldownSec = 1.30;
+    int circleMinSamples = 10;
 
     // Personal calibration nudges these feature boundaries while the finger
     // count / straightness structure stays fixed. Defaults match the original
@@ -168,6 +179,9 @@ struct GestureEvent {
     ReleaseIntent releaseIntent = ReleaseIntent::None;
     MotionWindow motion;
     double confirmationDurationSec = 0.0;
+    // CircleSwept payload: completed turns and sweep direction (+1 CCW, -1 CW).
+    float circleTurns = 0.0F;
+    int circleDirection = 1;
 };
 
 struct GestureSnapshot {

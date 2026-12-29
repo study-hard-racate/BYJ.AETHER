@@ -38,6 +38,8 @@ public:
     // palm axis while held, and burst apart on separation.
     void setPrayerState(bool active, float compression, const cv::Vec3f& leftAnchor,
                         const cv::Vec3f& rightAnchor);
+    // Circle gesture: twists ambient stars into a decaying vortex ring.
+    void applyCircleVortex(const cv::Vec3f& center, int direction, float strength);
 
     void advance(double realDeltaSeconds);
     void stepFixed(float dt = 1.0F / 60.0F);
@@ -102,6 +104,7 @@ private:
     bool prayerActive_ = false;
     float prayerCompression_ = 0.0F;
     cv::Vec3f prayerAxis_{1.0F, 0.0F, 0.0F};
+    CircleVortex vortex_;
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};
     cv::Vec3f pendingLaunchDirection_{1.0F, 0.0F, 0.0F};

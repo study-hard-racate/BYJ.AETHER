@@ -86,6 +86,18 @@ struct Shockwave {
     float strength = 1.0F;
 };
 
+// Rotary field spawned by the circle gesture: a ring of the ambient star field
+// twists around the traced centre while it decays. Positional, so it needs no
+// extra velocity state and stays identical on both backends.
+struct CircleVortex {
+    bool active = false;
+    cv::Vec3f center{};
+    float rateRadPerSec = 2.6F;
+    float lifetimeSec = 0.95F;
+    float ageSec = 0.0F;
+    int direction = 1;
+};
+
 struct BallGroup {
     BallPhase phase = BallPhase::Inactive;
     int groupId = 0;
@@ -112,6 +124,7 @@ struct ParticleWorldStats {
     // losing a hand reads as the light letting go instead of a status banner.
     float handFade = 0.0F;
     bool frozen = false;
+    bool vortexActive = false;
     double sceneTimeSec = 0.0;
 };
 

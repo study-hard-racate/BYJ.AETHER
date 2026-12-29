@@ -648,6 +648,91 @@ void testPrayerBridge() {
             "freeze mode was lost during the prayer attempt");
 }
 
+void testCircleGesture() {
+    const auto circleHands = [](float timeSec) {
+        constexpr float kPi = 3.14159265358979323846F;
+        const float angle = timeSec / 0.8F * 2.0F * kPi;
+        return std::vector<HandLandmarks>{
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 700.0F + 130.0F * std::cos(angle),
+                     360.0F + 130.0F * std::sin(angle)),
+        };
+    };
+
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+    int circleEvents = 0;
+    GestureSnapshot snapshot;
+    float turns = 0.0F;
+    int direction = 0;
+    for (int i = 0; i < 36; ++i) {
+        snapshot = engine.update(time, circleHands(static_cast<float>(time)));
+        for (const GestureEvent& event : snapshot.events) {
+            if (event.type == GestureEventType::CircleSwept) {
+                ++circleEvents;
+                turns = event.circleTurns;
+                direction = event.circleDirection;
+            }
+        }
+        time += 1.0 / 30.0;
+    }
+    require(circleEvents == 1,
+            "one closed fingertip loop must spawn exactly one star ring");
+    require(turns >= 0.8F && turns <= 1.6F, "circle sweep length is out of range");
+    require(direction == 1 || direction == -1, "circle direction was not reported");
+
+    // Straight swipe: no ring.
+    GestureEngine swipeEngine;
+    time = 0.0;
+    unlockEngine(swipeEngine, time);
+    bool swiped = false;
+    for (int i = 0; i < 30; ++i) {
+        const float progress = static_cast<float>(i) / 29.0F;
+        snapshot = swipeEngine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 560.0F + 360.0F * progress, 360.0F),
+        });
+        swiped = swiped || hasEvent(snapshot, GestureEventType::CircleSwept);
+        time += 1.0 / 30.0;
+    }
+    require(!swiped, "a straight swipe was misread as a circle");
+
+    // Tremor: radius far below the palm-width gate.
+    GestureEngine tremorEngine;
+    time = 0.0;
+    unlockEngine(tremorEngine, time);
+    bool trembled = false;
+    for (int i = 0; i < 36; ++i) {
+        constexpr float kPi = 3.14159265358979323846F;
+        const float angle = static_cast<float>(time) / 0.5F * 2.0F * kPi;
+        snapshot = tremorEngine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 700.0F + 12.0F * std::cos(angle),
+                     360.0F + 12.0F * std::sin(angle)),
+        });
+        trembled = trembled || hasEvent(snapshot, GestureEventType::CircleSwept);
+        time += 1.0 / 30.0;
+    }
+    require(!trembled, "a hand tremor was misread as a circle");
+
+    // Back-and-forth wave: the sweep cancels itself out.
+    GestureEngine waveEngine;
+    time = 0.0;
+    unlockEngine(waveEngine, time);
+    bool waved = false;
+    for (int i = 0; i < 40; ++i) {
+        const float phase = static_cast<float>(i) / 30.0F * 2.0F * 1.5707963F / 0.8F;
+        snapshot = waveEngine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 700.0F + 150.0F * std::sin(phase), 360.0F),
+        });
+        waved = waved || hasEvent(snapshot, GestureEventType::CircleSwept);
+        time += 1.0 / 30.0;
+    }
+    require(!waved, "a back-and-forth wave was misread as a circle");
+}
+
 }  // namespace
 
 int main() {
@@ -662,10 +747,11 @@ int main() {
         testUnlockRequiresContinuousVisibleHands();
         testExplicitRoleSwapMapsTrackedHands();
         testPrayerBridge();
+        testCircleGesture();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
-                     "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption "
-                     "and the prayer bridge gates.\n";
+                     "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
+                     "the prayer bridge gates and the circle gesture false-trigger cases.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';

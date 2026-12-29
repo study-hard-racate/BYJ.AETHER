@@ -51,9 +51,16 @@ private:
         double lastSeenSec = -1.0;
         cv::Point2f smoothedCenterPx{};
         cv::Point2f smoothedPinchPointPx{};
+        cv::Point2f smoothedIndexTipPx{};
         float smoothedPalmWidthPx = 0.0F;
         std::deque<float> palmWidthHistory;
         std::deque<MotionSample> motionHistory;
+        struct TraceSample {
+            double timestampSec = 0.0;
+            cv::Point2f pointPx{};
+            float palmWidthPx = 0.0F;
+        };
+        std::deque<TraceSample> circleHistory;
         HandPosture rawPosture = HandPosture::Unknown;
         HandPosture pendingPosture = HandPosture::Unknown;
         HandPosture confirmedPosture = HandPosture::Unknown;
@@ -70,6 +77,8 @@ private:
     void clearSessionStateKeepTrackers();
     MotionWindow queryMotionWindow(const SideTracker& tracker,
                                     double endTimeSec) const;
+    bool detectCircleTrace(const SideTracker& tracker, double nowSec, float& turns,
+                           int& direction) const;
     double postureHoldSeconds(HandPosture posture) const;
     std::array<const HandLandmarks*, 2> assignHands(
         const std::vector<HandLandmarks>& hands) const;
@@ -86,6 +95,7 @@ private:
     bool prayerActive_ = false;
     double prayerStartSec_ = -1.0;
     float prayerCompression_ = 0.0F;
+    double lastCircleSec_ = -1.0;
 };
 
 }  // namespace aether::gesture

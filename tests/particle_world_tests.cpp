@@ -320,6 +320,46 @@ void testPrayerBridgeCompression() {
             "bridge release did not burst the stored charge");
 }
 
+void testCircleVortexField() {
+    ParticleWorld twisted(1000, 21U);
+    ParticleWorld reference(1000, 21U);
+    for (int i = 0; i < 60; ++i) {
+        twisted.stepFixed();
+        reference.stepFixed();
+    }
+
+    twisted.applyCircleVortex({0.0F, 0.0F, 0.0F}, 1, 1.0F);
+    require(twisted.stats().vortexActive, "circle vortex did not arm");
+    twisted.stepFixed();
+    reference.stepFixed();
+
+    int movedInBand = 0;
+    int movedOutside = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const Particle& base = reference.particles()[static_cast<std::size_t>(i)];
+        const Particle& item = twisted.particles()[static_cast<std::size_t>(i)];
+        const float planar = std::sqrt(base.position[0] * base.position[0] +
+                                       base.position[1] * base.position[1]);
+        const float shift = cv::norm(item.position - base.position);
+        if (planar > 0.20F && planar < 1.35F) {
+            if (shift > 1.0e-4F) {
+                ++movedInBand;
+            }
+        } else if (planar > 2.20F) {
+            if (shift > 1.0e-6F) {
+                ++movedOutside;
+            }
+        }
+    }
+    require(movedInBand > 40, "circle vortex did not twist the ambient ring");
+    require(movedOutside == 0, "circle vortex reached stars outside its ring band");
+
+    for (int i = 0; i < 70; ++i) {
+        twisted.stepFixed();
+    }
+    require(!twisted.stats().vortexActive, "circle vortex never expired");
+}
+
 void testCameraRoundTrip() {    Camera3D camera;
     camera.yawRad = 0.21F;
     camera.pitchRad = -0.09F;
@@ -343,6 +383,7 @@ int main() {
         testImpactPulseEnvelope();
         testChargeRingAndFeedbackEnvelopes();
         testPrayerBridgeCompression();
+        testCircleVortexField();
         testCameraRoundTrip();
         std::cout << "Particle world tests passed: deterministic pool, palm gather, explosion, "
                      "directed launch, burst, freeze continuity, impact pulse, charging ring, "

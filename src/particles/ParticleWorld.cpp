@@ -122,6 +122,7 @@ void ParticleWorld::reset() {
     prayerActive_ = false;
     prayerCompression_ = 0.0F;
     prayerAxis_ = {1.0F, 0.0F, 0.0F};
+    vortex_ = {};
     palmTargetActive_ = false;
     ball_ = {};
     for (Particle& particle : particles_) {
@@ -199,6 +200,16 @@ void ParticleWorld::setFrozen(bool frozen) {
 
 void ParticleWorld::setHandFeedback(bool handLost) {
     handLost_ = handLost;
+}
+
+void ParticleWorld::applyCircleVortex(const cv::Vec3f& center, int direction, float strength) {
+    const float clampedStrength = std::clamp(strength, 0.30F, 2.20F);
+    vortex_.active = true;
+    vortex_.center = center;
+    vortex_.ageSec = 0.0F;
+    vortex_.lifetimeSec = 0.95F;
+    vortex_.direction = direction >= 0 ? 1 : -1;
+    vortex_.rateRadPerSec = std::clamp(2.6F * clampedStrength, 1.1F, 5.4F);
 }
 
 void ParticleWorld::setPrayerState(bool active, float compression,
@@ -595,7 +606,6 @@ void ParticleWorld::updateExploding(Particle& particle, float dt) {
 }
 
 void ParticleWorld::updateAmbient(Particle& particle, float dt) {
-    (void)dt;
     const float t = static_cast<float>(sceneTime_) * particle.driftSpeed;
     particle.position = {
         particle.ambientHome[0] + std::sin(t + particle.driftPhaseX) * particle.driftAmplitude,
@@ -605,10 +615,32 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
                                       particle.driftAmplitude * 1.20F,
     };
     particle.velocity = {0.0F, 0.0F, 0.0F};
+    float vortexBand = 0.0F;
+    float vortexRemaining = 0.0F;
+    if (vortex_.active) {
+        vortexRemaining =
+            1.0F - std::clamp(vortex_.ageSec / std::max(1.0e-3F, vortex_.lifetimeSec),
+                              0.0F, 1.0F);
+        const cv::Vec3f delta = particle.position - vortex_.center;
+        const float planar = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1]);
+        vortexBand = std::clamp(1.0F - std::abs(planar - 0.78F) / 0.70F, 0.0F, 1.0F);
+        if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
+            const float angle = vortex_.rateRadPerSec * vortexRemaining * vortexBand *
+                                static_cast<float>(vortex_.direction) * dt;
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+            particle.position[0] = vortex_.center[0] + delta[0] * cosine - delta[1] * sine;
+            particle.position[1] = vortex_.center[1] + delta[0] * sine + delta[1] * cosine;
+        }
+    }
     const float twinkle = 0.72F + 0.28F * std::sin(
                                             static_cast<float>(sceneTime_) * 1.8F +
                                             particle.twinklePhase);
     particle.brightness = particle.baseBrightness * (0.62F + 0.38F * twinkle);
+    if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
+        // The ring reads through the particles themselves, not a UI overlay.
+        particle.brightness *= 1.0F + 0.35F * vortexBand * vortexRemaining;
+    }
 }
 
 void ParticleWorld::spawnShockwave(const cv::Vec3f& center, float strength) {
@@ -664,6 +696,12 @@ void ParticleWorld::stepFixed(float dt) {
         shockwave.ageSec += dt;
         if (shockwave.ageSec >= shockwave.lifetimeSec) {
             shockwave.active = false;
+        }
+    }
+    if (vortex_.active) {
+        vortex_.ageSec += dt;
+        if (vortex_.ageSec >= vortex_.lifetimeSec) {
+            vortex_.active = false;
         }
     }
 }
@@ -811,6 +849,7 @@ ParticleWorldStats ParticleWorld::stats() const {
     result.freezeTone = std::clamp(freezeTone_, 0.0F, 1.0F);
     result.handFade = std::clamp(handFade_, 0.0F, 1.0F);
     result.frozen = frozen_;
+    result.vortexActive = vortex_.active;
     result.sceneTimeSec = sceneTime_;
     return result;
 }

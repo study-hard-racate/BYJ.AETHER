@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace aether::gesture {
 namespace {
@@ -75,6 +76,7 @@ void GestureEngine::clearSessionStateKeepTrackers() {
         tracker->pendingSinceSec = -1.0;
         tracker->confirmedSinceSec = -1.0;
         tracker->motionHistory.clear();
+        tracker->circleHistory.clear();
         tracker->snapshot.confirmedPosture = HandPosture::Unknown;
         tracker->snapshot.candidatePosture = HandPosture::Unknown;
         tracker->snapshot.postureChangeProgress = 0.0F;
@@ -195,6 +197,7 @@ GestureEngine::Transition GestureEngine::updateObserved(
     if (!tracker.initialized) {
         tracker.smoothedCenterPx = rawCenter;
         tracker.smoothedPinchPointPx = rawPinchPoint;
+        tracker.smoothedIndexTipPx = {hand.screen[8].x, hand.screen[8].y};
         tracker.smoothedPalmWidthPx = stableWidth;
         tracker.initialized = true;
     } else {
@@ -212,6 +215,12 @@ GestureEngine::Transition GestureEngine::updateObserved(
                                           (rawPinchPoint.x - tracker.smoothedPinchPointPx.x);
         tracker.smoothedPinchPointPx.y += static_cast<float>(std::min(0.95, alpha + 0.14)) *
                                           (rawPinchPoint.y - tracker.smoothedPinchPointPx.y);
+        const cv::Point2f rawIndexTip(hand.screen[8].x, hand.screen[8].y);
+        const float tipAlpha = static_cast<float>(std::min(0.95, alpha + 0.10));
+        tracker.smoothedIndexTipPx.x +=
+            tipAlpha * (rawIndexTip.x - tracker.smoothedIndexTipPx.x);
+        tracker.smoothedIndexTipPx.y +=
+            tipAlpha * (rawIndexTip.y - tracker.smoothedIndexTipPx.y);
         tracker.smoothedPalmWidthPx += static_cast<float>(alpha * 0.75) *
                                        (stableWidth - tracker.smoothedPalmWidthPx);
     }
@@ -242,6 +251,15 @@ GestureEngine::Transition GestureEngine::updateObserved(
     while (!tracker.motionHistory.empty() &&
            timestampSec - tracker.motionHistory.front().timestampSec > 1.5) {
         tracker.motionHistory.pop_front();
+    }
+
+    // Index fingertip trace for the circle gesture; kept separate from the palm
+    // motion window so launch classification is untouched.
+    tracker.circleHistory.push_back(
+        {timestampSec, tracker.smoothedIndexTipPx, tracker.smoothedPalmWidthPx});
+    while (!tracker.circleHistory.empty() &&
+           timestampSec - tracker.circleHistory.front().timestampSec > 1.2) {
+        tracker.circleHistory.pop_front();
     }
 
     tracker.observed = true;
@@ -380,9 +398,121 @@ MotionWindow GestureEngine::queryMotionWindow(const SideTracker& tracker,
     return window;
 }
 
+bool GestureEngine::detectCircleTrace(const SideTracker& tracker, double nowSec, float& turns,
+                                      int& direction) const {
+    const double windowStart = nowSec - config_.circleWindowSec;
+    std::vector<cv::Point2f> points;
+    std::vector<float> widths;
+    for (const SideTracker::TraceSample& sample : tracker.circleHistory) {
+        if (sample.timestampSec < windowStart - 1.0e-6) {
+            continue;
+        }
+        points.push_back(sample.pointPx);
+        widths.push_back(sample.palmWidthPx);
+    }
+    if (static_cast<int>(points.size()) < config_.circleMinSamples) {
+        return false;
+    }
+
+    cv::Point2f centroid(0.0F, 0.0F);
+    for (const cv::Point2f& point : points) {
+        centroid += point;
+    }
+    centroid *= 1.0F / static_cast<float>(points.size());
+
+    double radiusSum = 0.0;
+    double radiusSquareSum = 0.0;
+    double sweep = 0.0;
+    double absoluteSweep = 0.0;
+    double pathLength = 0.0;
+    double previousAngle = 0.0;
+    bool havePrevious = false;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const cv::Point2f delta = points[i] - centroid;
+        const double radius = std::sqrt(static_cast<double>(delta.dot(delta)));
+        radiusSum += radius;
+        radiusSquareSum += radius * radius;
+        if (i > 0) {
+            const cv::Point2f step = points[i] - points[i - 1];
+            pathLength += std::sqrt(static_cast<double>(step.dot(step)));
+        }
+        const double angle = std::atan2(static_cast<double>(delta.y),
+                                        static_cast<double>(delta.x));
+        if (havePrevious) {
+            double step = angle - previousAngle;
+            while (step > 3.14159265358979323846) {
+                step -= 6.28318530717958647692;
+            }
+            while (step < -3.14159265358979323846) {
+                step += 6.28318530717958647692;
+            }
+            sweep += step;
+            absoluteSweep += std::abs(step);
+        }
+        previousAngle = angle;
+        havePrevious = true;
+    }
+
+    const double sampleCount = static_cast<double>(points.size());
+    const double meanRadius = radiusSum / sampleCount;
+    const double variance = std::max(0.0, radiusSquareSum / sampleCount - meanRadius * meanRadius);
+    const double variation = meanRadius > 1.0e-3 ? std::sqrt(variance) / meanRadius : 1.0;
+    const float averageWidth =
+        std::max(1.0F, std::accumulate(widths.begin(), widths.end(), 0.0F) /
+                           static_cast<float>(widths.size()));
+
+    if (meanRadius / averageWidth < config_.circleMinRadiusPalmWidths) {
+        return false;
+    }
+    if (variation > config_.circleMaxRadiusVariation) {
+        return false;
+    }
+    // A closed loop travels roughly its own circumference. A straight swipe only
+    // covers a diameter, so this ratio keeps swipes out even when smoothing adds
+    // a small arc at the start.
+    const double circumference = 6.28318530717958647692 * meanRadius;
+    if (circumference <= 1.0e-3) {
+        return false;
+    }
+    const double pathRatio = pathLength / circumference;
+    if (pathRatio < 0.60 || pathRatio > 1.75) {
+        return false;
+    }
+    if (absoluteSweep < 1.0e-4) {
+        return false;
+    }
+    // Net sweep has to dominate the absolute sweep, otherwise a straight swipe
+    // or a back-and-forth wave would accumulate zero turns and pass the rest.
+    if (std::abs(sweep) / absoluteSweep < 0.72) {
+        return false;
+    }
+    // A real loop sweeps around the centroid, so every quadrant carries samples.
+    // Straight swipes, waves along one axis and tremor bursts only ever touch two
+    // quadrants even when smoothing bends the first frames into a small arc.
+    int quadrantCounts[4] = {0, 0, 0, 0};
+    for (const cv::Point2f& point : points) {
+        const cv::Point2f delta = point - centroid;
+        const int quadrant = (delta.x >= 0.0F ? 0 : 1) + (delta.y >= 0.0F ? 0 : 2);
+        ++quadrantCounts[quadrant];
+    }
+    const int minimumQuadrantSamples = std::max(
+        2, static_cast<int>(std::lround(sampleCount * 0.10)));
+    for (int quadrant = 0; quadrant < 4; ++quadrant) {
+        if (quadrantCounts[quadrant] < minimumQuadrantSamples) {
+            return false;
+        }
+    }
+    const double completedTurns = std::abs(sweep) / 6.28318530717958647692;
+    if (completedTurns < config_.circleMinTurns) {
+        return false;
+    }
+    turns = static_cast<float>(completedTurns);
+    direction = sweep >= 0.0 ? 1 : -1;
+    return true;
+}
+
 GestureSnapshot GestureEngine::update(double timestampSec,
-                                      const std::vector<HandLandmarks>& hands) {
-    const auto assigned = assignHands(hands);
+                                      const std::vector<HandLandmarks>& hands) {    const auto assigned = assignHands(hands);
 
     Transition leftTransition;
     Transition rightTransition;
@@ -608,6 +738,26 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     snapshot.prayer.gapPalmWidths = prayerGap;
     snapshot.prayer.centerPx =
         (controlTracker.smoothedCenterPx + actionTracker.smoothedCenterPx) * 0.5F;
+
+    // Circle gesture: reuses the tracked index-fingertip trail. Idle only, so it
+    // can never fire during a gather, a freeze or a prayer bridge, and a cooldown
+    // stops one loop from spawning several rings.
+    if (unlocked_ && !prayerActive_ && mode_ == InteractionMode::Idle &&
+        actionTracker.active) {
+        const bool cooling = lastCircleSec_ >= 0.0 &&
+                             timestampSec - lastCircleSec_ < config_.circleCooldownSec;
+        float turns = 0.0F;
+        int direction = 1;
+        if (!cooling && detectCircleTrace(actionTracker, timestampSec, turns, direction)) {
+            lastCircleSec_ = timestampSec;
+            GestureEvent event;
+            event.type = GestureEventType::CircleSwept;
+            event.timestampSec = timestampSec;
+            event.circleTurns = turns;
+            event.circleDirection = direction;
+            snapshot.events.push_back(event);
+        }
+    }
 
     snapshot.unlocked = unlocked_;
     snapshot.unlockProgress = unlockProgress_;

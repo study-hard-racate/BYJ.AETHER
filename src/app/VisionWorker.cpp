@@ -1038,6 +1038,12 @@ void VisionWorker::run() {
             particleWorld.setPrayerState(gestureState.prayer.active,
                                          gestureState.prayer.compression,
                                          prayerLeftWorld, palmTargetWorld);
+            for (const gesture::GestureEvent& event : gestureState.events) {
+                if (event.type == gesture::GestureEventType::CircleSwept) {
+                    particleWorld.applyCircleVortex(palmTargetWorld, event.circleDirection,
+                                                    event.circleTurns);
+                }
+            }
             failureStage = QStringLiteral("particle simulation");
             particleWorld.handleGestureEvents(gestureState.events, gestureState);
             particleWorld.advance(frameDelta);
