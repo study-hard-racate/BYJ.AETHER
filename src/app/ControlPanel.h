@@ -44,6 +44,7 @@ signals:
     void screenshotSavingChanged(bool enabled);
     void retryCameraRequested();
     void operationGuideRequested();
+    void onboardingRequested();
 
 private:
     QWidget* createSliderRow(QVBoxLayout* layout, const QString& title,
@@ -73,6 +74,7 @@ private:
     QLabel* cameraStatus_ = nullptr;
     QPushButton* retryCameraButton_ = nullptr;
     QPushButton* operationGuideButton_ = nullptr;
+    QPushButton* onboardingButton_ = nullptr;
     QSlider* densitySlider_ = nullptr;
     QSlider* orbSlider_ = nullptr;
     QSlider* particleSlider_ = nullptr;

@@ -130,6 +130,13 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("打开完整操作说明：手势、调校、校准、快捷键、截图隐私和异常处理"));
     operationGuideButton_->setCursor(Qt::PointingHandCursor);
     reliabilityLayout->addWidget(operationGuideButton_);
+    onboardingButton_ = new QPushButton(
+        QStringLiteral("重看新手引导"), reliabilityCard);
+    onboardingButton_->setObjectName(QStringLiteral("secondaryButton"));
+    onboardingButton_->setToolTip(
+        QStringLiteral("重新播放四步上手引导：放松解锁 → 握拳聚集 → 张掌爆炸 → 冻结捏合"));
+    onboardingButton_->setCursor(Qt::PointingHandCursor);
+    reliabilityLayout->addWidget(onboardingButton_);
     root->addWidget(reliabilityCard);
 
     auto* visualCard = new QFrame(this);
@@ -417,6 +424,8 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
             this, &ControlPanel::retryCameraRequested);
     connect(operationGuideButton_, &QPushButton::clicked,
             this, &ControlPanel::operationGuideRequested);
+    connect(onboardingButton_, &QPushButton::clicked,
+            this, &ControlPanel::onboardingRequested);
     connect(applyButton_, &QPushButton::clicked, this, &ControlPanel::applyCalibrationRequested);
     connect(resetButton_, &QPushButton::clicked, this, &ControlPanel::resetCalibrationRequested);
     setVisualTuning(tuning_);

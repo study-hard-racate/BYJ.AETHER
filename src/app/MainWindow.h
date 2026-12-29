@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/OnboardingCoach.h"
 #include "app/VisionWorker.h"
 #include "particles/VisualSettings.h"
 
@@ -7,7 +8,9 @@
 
 class QLabel;
 class QDialog;
+class QFrame;
 class QKeyEvent;
+class QProgressBar;
 class QScrollArea;
 class QTimer;
 
@@ -28,6 +31,7 @@ public:
 protected:
     void closeEvent(QCloseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private slots:
     void onFrameReady(const QImage& image, const QString& statusText,
@@ -37,6 +41,9 @@ private slots:
 
 private:
     void showOperationGuide();
+    void createOnboardingCard();
+    void updateOnboardingCard();
+    void positionOnboardingCard();
     void applyPresentationState();
     void saveFullscreenPreference(bool fullscreen) const;
 
@@ -48,6 +55,12 @@ private:
     QTimer* settingsSaveTimer_ = nullptr;
     QTimer* closePollTimer_ = nullptr;
     QDialog* operationGuideDialog_ = nullptr;
+    OnboardingCoach onboarding_;
+    QFrame* onboardingCard_ = nullptr;
+    QLabel* onboardingStepLabel_ = nullptr;
+    QLabel* onboardingTitleLabel_ = nullptr;
+    QLabel* onboardingDetailLabel_ = nullptr;
+    QProgressBar* onboardingProgress_ = nullptr;
     QString fatalError_;
     double autoExitDuration_ = 0.0;
     bool closePending_ = false;

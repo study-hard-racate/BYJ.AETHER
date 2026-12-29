@@ -2,6 +2,7 @@
 
 #include "app/AsyncImageWriter.h"
 #include "app/CalibrationStore.h"
+#include "app/OnboardingCoach.h"
 #include "app/ScreenshotSession.h"
 #include "gesture/GestureCalibration.h"
 #include "gesture/GestureEngine.h"
@@ -633,6 +634,7 @@ void VisionWorker::run() {
         gesture::InteractionMode lastMode = gesture::InteractionMode::WaitingForUnlock;
         gesture::HandPosture lastLeftConfirmed = gesture::HandPosture::Unknown;
         gesture::HandPosture lastRightConfirmed = gesture::HandPosture::Unknown;
+        int lastOnboardingSignals = -1;
         const auto start = Clock::now();
         if (screenshotSession.enabled()) {
             lastArtifactTime = -10.0;
@@ -857,6 +859,30 @@ void VisionWorker::run() {
                 lastMode = gestureState.mode;
                 lastLeftConfirmed = gestureState.left.confirmedPosture;
                 lastRightConfirmed = gestureState.right.confirmedPosture;
+            }
+            int onboardingSignals = 0;
+            if (gestureState.unlocked) {
+                onboardingSignals |= OnboardingCoach::SignalUnlocked;
+            }
+            if (gestureState.mode == gesture::InteractionMode::RightGathering) {
+                onboardingSignals |= OnboardingCoach::SignalGathering;
+            }
+            if (gestureState.mode == gesture::InteractionMode::Frozen) {
+                onboardingSignals |= OnboardingCoach::SignalFrozen;
+            }
+            for (const gesture::GestureEvent& event : gestureState.events) {
+                if (event.type == gesture::GestureEventType::RightReleaseExplode) {
+                    onboardingSignals |= OnboardingCoach::SignalExploded;
+                }
+                if (event.type == gesture::GestureEventType::LeftPinchStarted ||
+                    event.type == gesture::GestureEventType::RightPinchStarted ||
+                    event.type == gesture::GestureEventType::LeftFreeze) {
+                    onboardingSignals |= OnboardingCoach::SignalPinched;
+                }
+            }
+            if (onboardingSignals != lastOnboardingSignals) {
+                lastOnboardingSignals = onboardingSignals;
+                emit onboardingSignalsChanged(onboardingSignals);
             }
 
             failureStage = QStringLiteral("gesture calibration");

@@ -140,6 +140,8 @@ add_executable(aether_app WIN32
     src/app/MainWindow.h
     src/app/OperationGuide.cpp
     src/app/OperationGuide.h
+    src/app/OnboardingCoach.cpp
+    src/app/OnboardingCoach.h
     src/app/ControlPanel.cpp
     src/app/ControlPanel.h
     src/app/CalibrationStore.cpp
@@ -304,6 +306,8 @@ if(BUILD_TESTING)
         src/app/MainWindow.h
         src/app/OperationGuide.cpp
         src/app/OperationGuide.h
+        src/app/OnboardingCoach.cpp
+        src/app/OnboardingCoach.h
         src/app/ControlPanel.cpp
         src/app/ControlPanel.h
         src/app/CalibrationStore.cpp
@@ -327,6 +331,14 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_operation_guide_tests PRIVATE aether_vision Qt6::Core)
     add_test(NAME aether_operation_guide COMMAND aether_operation_guide_tests)
+
+    add_executable(aether_onboarding_tests
+        tests/onboarding_tests.cpp
+        src/app/OnboardingCoach.cpp
+        src/app/OnboardingCoach.h
+    )
+    target_link_libraries(aether_onboarding_tests PRIVATE aether_vision)
+    add_test(NAME aether_onboarding COMMAND aether_onboarding_tests)
 
     add_executable(aether_fling_rate_replay_tests
         tests/fling_rate_replay_tests.cpp

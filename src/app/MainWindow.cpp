@@ -1,4 +1,4 @@
-#include "app/MainWindow.h"
+﻿#include "app/MainWindow.h"
 
 #include "app/ControlPanel.h"
 #include "app/OperationGuide.h"
@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
@@ -43,6 +45,17 @@ QSettings visualSettings() {
 bool loadFullscreenPreference() {
     QSettings settings = visualSettings();
     return settings.value(QStringLiteral("display/fullscreen"), true).toBool();
+}
+
+bool loadOnboardingCompleted() {
+    QSettings settings = visualSettings();
+    return settings.value(QStringLiteral("onboarding/completed"), false).toBool();
+}
+
+void saveOnboardingCompleted() {
+    QSettings settings = visualSettings();
+    settings.setValue(QStringLiteral("onboarding/completed"), true);
+    settings.sync();
 }
 
 particles::VisualTuning readVisualTuning() {
@@ -308,6 +321,10 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     statusBar()->setStyleSheet(QStringLiteral("QStatusBar { background: #0a1220; border-top: 1px solid #17283f; } QStatusBar::item { border: none; }"));
     statusBar()->addWidget(statusLabel_, 1);
 
+    createOnboardingCard();
+    onboarding_.beginIfPending(loadOnboardingCompleted());
+    updateOnboardingCard();
+
     const particles::VisualTuning tuning = loadVisualTuning();
     panel_->setVisualTuning(tuning);
     worker_->setVisualTuning(tuning);
@@ -365,6 +382,12 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
             });
     connect(panel_, &ControlPanel::operationGuideRequested,
             this, &MainWindow::showOperationGuide);
+    connect(panel_, &ControlPanel::onboardingRequested, this, [this]() {
+        onboarding_.begin();
+        updateOnboardingCard();
+        statusLabel_->setText(
+            QStringLiteral("新手引导已重新开始：按提示依次完成四个动作，也可以随时跳过。"));
+    });
 
     connect(worker_, &VisionWorker::frameReady, this, &MainWindow::onFrameReady,
             Qt::QueuedConnection);
@@ -389,6 +412,17 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
     connect(worker_, &VisionWorker::statusMessage, this, [this](const QString& message) {
         statusLabel_->setText(message);
     }, Qt::QueuedConnection);
+    connect(worker_, &VisionWorker::onboardingSignalsChanged, this,
+            [this](int signalMask) {
+                if (!onboarding_.active()) {
+                    return;
+                }
+                onboarding_.update(signalMask);
+                if (!onboarding_.active()) {
+                    saveOnboardingCompleted();
+                }
+                updateOnboardingCard();
+            }, Qt::QueuedConnection);
     connect(worker_, &QThread::finished, this, [this]() {
         if (autoExitDuration_ > 0.0 && !closePending_) {
             QCoreApplication::exit(0);
@@ -432,6 +466,137 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {
 void MainWindow::saveFullscreenPreference(bool fullscreen) const {
     QSettings settings = visualSettings();
     settings.setValue(QStringLiteral("display/fullscreen"), fullscreen);
+}
+
+void MainWindow::createOnboardingCard() {
+    if (canvas_ == nullptr || onboardingCard_ != nullptr) {
+        return;
+    }
+    auto* card = new QFrame(canvas_);
+    card->setObjectName(QStringLiteral("onboardingCard"));
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    card->setStyleSheet(QStringLiteral(
+        "QFrame#onboardingCard { background: rgba(6, 14, 26, 233); "
+        "border: 1px solid #2a4767; border-radius: 14px; }"
+        "QLabel { color: #b9cbe2; background: transparent; }"
+        "QLabel#onboardingStep { color: #58dbe2; font-size: 11px; font-weight: 700; "
+        "letter-spacing: 1px; }"
+        "QLabel#onboardingTitle { color: #f4f8ff; font-size: 16px; font-weight: 700; }"
+        "QLabel#onboardingDetail { color: #9fb4ce; font-size: 12px; }"
+        "QProgressBar { background: #1a2a42; border: none; border-radius: 3px; "
+        "min-height: 5px; max-height: 5px; }"
+        "QProgressBar::chunk { background: #53d7dc; border-radius: 3px; }"
+        "QPushButton { color: #aebfd4; background: #1a2a42; border: none; "
+        "border-radius: 8px; padding: 5px 14px; font-size: 11px; }"
+        "QPushButton:hover { color: white; background: #263d5c; }"));
+
+    auto* layout = new QVBoxLayout(card);
+    layout->setContentsMargins(18, 14, 18, 14);
+    layout->setSpacing(6);
+    onboardingStepLabel_ = new QLabel(card);
+    onboardingStepLabel_->setObjectName(QStringLiteral("onboardingStep"));
+    layout->addWidget(onboardingStepLabel_);
+    onboardingTitleLabel_ = new QLabel(card);
+    onboardingTitleLabel_->setObjectName(QStringLiteral("onboardingTitle"));
+    onboardingTitleLabel_->setWordWrap(true);
+    layout->addWidget(onboardingTitleLabel_);
+    onboardingDetailLabel_ = new QLabel(card);
+    onboardingDetailLabel_->setObjectName(QStringLiteral("onboardingDetail"));
+    onboardingDetailLabel_->setWordWrap(true);
+    layout->addWidget(onboardingDetailLabel_);
+    onboardingProgress_ = new QProgressBar(card);
+    onboardingProgress_->setRange(0, 100);
+    onboardingProgress_->setTextVisible(false);
+    layout->addWidget(onboardingProgress_);
+
+    auto* actionRow = new QHBoxLayout();
+    actionRow->setContentsMargins(0, 4, 0, 0);
+    actionRow->addStretch(1);
+    auto* skipButton = new QPushButton(QStringLiteral("跳过引导"), card);
+    skipButton->setCursor(Qt::PointingHandCursor);
+    skipButton->setToolTip(QStringLiteral("关闭引导；之后可从侧栏“重看新手引导”再次打开"));
+    actionRow->addWidget(skipButton);
+    layout->addLayout(actionRow);
+
+    connect(skipButton, &QPushButton::clicked, this, [this]() {
+        onboarding_.skip();
+        saveOnboardingCompleted();
+        updateOnboardingCard();
+        statusLabel_->setText(
+            QStringLiteral("已跳过新手引导；可在侧栏“重看新手引导”随时重开。"));
+    });
+
+    onboardingCard_ = card;
+    onboardingCard_->hide();
+    canvas_->installEventFilter(this);
+}
+
+void MainWindow::updateOnboardingCard() {
+    if (onboardingCard_ == nullptr) {
+        return;
+    }
+    if (!onboarding_.active()) {
+        onboardingCard_->hide();
+        return;
+    }
+
+    QString title;
+    QString detail;
+    switch (onboarding_.step()) {
+        case OnboardingCoach::Step::RelaxHands:
+            title = QStringLiteral("① 双手放松 · 解锁画面");
+            detail = QStringLiteral(
+                "双手自然张开、掌心朝下放松，保持约 0.3 秒即可点亮粒子场。");
+            break;
+        case OnboardingCoach::Step::Gather:
+            title = QStringLiteral("② 握拳 · 聚集能量");
+            detail = QStringLiteral(
+                "画面右侧的手握拳并保持约 0.2 秒，粒子会向掌心聚成能量球。");
+            break;
+        case OnboardingCoach::Step::Explode:
+            title = QStringLiteral("③ 张掌 · 原地爆炸");
+            detail = QStringLiteral("握拳之后突然张掌，能量球会向外炸开并留下冲击波。");
+            break;
+        case OnboardingCoach::Step::FreezePinch:
+            title = QStringLiteral("④ 捏合 · 冻结与环视");
+            detail = QStringLiteral(
+                "另一只手捏合即可冻结时间；捏合拖动可以环视，再次张掌恢复。");
+            break;
+        case OnboardingCoach::Step::Completed:
+            onboardingCard_->hide();
+            return;
+    }
+
+    onboardingStepLabel_->setText(
+        QStringLiteral("新手引导 · 第 %1 / %2 步")
+            .arg(onboarding_.stepIndex() + 1)
+            .arg(OnboardingCoach::kStepCount));
+    onboardingTitleLabel_->setText(title);
+    onboardingDetailLabel_->setText(detail);
+    onboardingProgress_->setValue(
+        static_cast<int>(std::lround(onboarding_.progress() * 100.0F)));
+    onboardingCard_->show();
+    onboardingCard_->raise();
+    positionOnboardingCard();
+}
+
+void MainWindow::positionOnboardingCard() {
+    if (onboardingCard_ == nullptr || canvas_ == nullptr) {
+        return;
+    }
+    const int width = std::clamp(canvas_->width() - 56, 300, 430);
+    onboardingCard_->setFixedWidth(width);
+    onboardingCard_->adjustSize();
+    const int x = std::max(0, (canvas_->width() - onboardingCard_->width()) / 2);
+    const int y = std::max(12, canvas_->height() - onboardingCard_->height() - 34);
+    onboardingCard_->move(x, y);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == canvas_ && event->type() == QEvent::Resize) {
+        positionOnboardingCard();
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::applyPresentationState() {

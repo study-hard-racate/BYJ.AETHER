@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "app/PerformanceTelemetry.h"
 #include "gesture/GestureTypes.h"
@@ -67,6 +67,9 @@ signals:
                                   bool canApply, const QString& hint);
     void calibrationProfileChanged(const QString& summary, bool personal);
     void statusMessage(const QString& message);
+    // Bitmask of OnboardingCoach signals; emitted only when it changes so the
+    // UI thread never pays for per-frame gesture telemetry.
+    void onboardingSignalsChanged(int signalMask);
 
 protected:
     void run() override;
