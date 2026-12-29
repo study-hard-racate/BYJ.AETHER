@@ -539,6 +539,115 @@ void testExplicitRoleSwapMapsTrackedHands() {
             "active gathering incorrectly accepted a mid-action role swap");
 }
 
+void testPrayerBridge() {
+    // Two open palms facing each other must never be read as the freeze pose,
+    // and the bridge may only engage after the hold threshold.
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    bool sawFreeze = false;
+    bool sawCompressed = false;
+    int compressedFrame = -1;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 15; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        sawFreeze = sawFreeze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        if (hasEvent(snapshot, GestureEventType::PrayerCompressed)) {
+            sawCompressed = true;
+            if (compressedFrame < 0) {
+                compressedFrame = i;
+            }
+        }
+        time += 1.0 / 30.0;
+    }
+    require(!sawFreeze, "two open palms facing each other were misread as a freeze");
+    require(sawCompressed, "prayer bridge never engaged");
+    require(compressedFrame >= 7, "prayer bridge engaged before the hold threshold");
+    require(snapshot.prayer.active && snapshot.prayer.compression > 0.05F,
+            "prayer bridge did not charge while held");
+    require(snapshot.mode == InteractionMode::Idle,
+            "prayer bridge must not borrow the gather or freeze mode");
+
+    bool sawReleased = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 220.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 780.0F, 360.0F),
+        });
+        sawReleased = sawReleased || hasEvent(snapshot, GestureEventType::PrayerReleased);
+        time += 1.0 / 30.0;
+    }
+    require(sawReleased && !snapshot.prayer.active,
+            "separating the palms did not release the bridge");
+
+    // Distance gate: open palms far apart must not engage the bridge.
+    GestureEngine gapEngine;
+    time = 0.0;
+    unlockEngine(gapEngine, time);
+    for (int i = 0; i < 15; ++i) {
+        snapshot = gapEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        require(!hasEvent(snapshot, GestureEventType::PrayerCompressed),
+                "prayer bridge engaged for palms that are far apart");
+        time += 1.0 / 30.0;
+    }
+
+    // Duration gate: a brief close pass must not engage the bridge.
+    GestureEngine brushEngine;
+    time = 0.0;
+    unlockEngine(brushEngine, time);
+    for (int i = 0; i < 5; ++i) {
+        brushEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    bool brushed = false;
+    for (int i = 0; i < 10; ++i) {
+        snapshot = brushEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        brushed = brushed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(!brushed, "a brief close pass triggered the prayer bridge");
+
+    // Exclusivity: a frozen scene keeps priority over the bridge.
+    GestureEngine frozenEngine;
+    time = 0.0;
+    unlockEngine(frozenEngine, time);
+    for (int i = 0; i < 8; ++i) {
+        snapshot = frozenEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.mode == InteractionMode::Frozen,
+            "prayer exclusivity test could not freeze the scene");
+    bool compressedWhileFrozen = false;
+    for (int i = 0; i < 15; ++i) {
+        snapshot = frozenEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
+        });
+        compressedWhileFrozen =
+            compressedWhileFrozen || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(!compressedWhileFrozen, "prayer bridge engaged while the scene was frozen");
+    require(snapshot.mode == InteractionMode::Frozen,
+            "freeze mode was lost during the prayer attempt");
+}
+
 }  // namespace
 
 int main() {
@@ -552,9 +661,11 @@ int main() {
         testFrozenReleaseIsConsumed();
         testUnlockRequiresContinuousVisibleHands();
         testExplicitRoleSwapMapsTrackedHands();
+        testPrayerBridge();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
-                     "freeze/unfreeze, pinch, loss hold, identity and frozen-release consumption.\n";
+                     "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption "
+                     "and the prayer bridge gates.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Gesture state test failed: " << exception.what() << '\n';

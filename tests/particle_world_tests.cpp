@@ -271,6 +271,55 @@ void testChargeRingAndFeedbackEnvelopes() {
     require(world.stats().handFade == 0.0F, "hand fade did not recover after reacquire");
 }
 
+void testPrayerBridgeCompression() {
+    ParticleWorld world(2000, 7U);
+    const cv::Vec3f leftAnchor{-0.6F, 0.0F, 0.0F};
+    const cv::Vec3f rightAnchor{0.6F, 0.0F, 0.0F};
+    world.setPrayerState(true, 0.0F, leftAnchor, rightAnchor);
+    require(world.ball().phase == BallPhase::Gathering,
+            "prayer bridge did not start a charge between the palms");
+    for (int i = 0; i < 45; ++i) {
+        world.stepFixed();
+    }
+
+    const auto spread = [&](float& along, float& across) {
+        double alongSum = 0.0;
+        double acrossSum = 0.0;
+        for (int index : world.ball().members) {
+            const cv::Vec3f delta =
+                world.particles()[static_cast<std::size_t>(index)].position - world.ball().center;
+            alongSum += std::abs(delta[0]);
+            acrossSum += std::sqrt(delta[1] * delta[1] + delta[2] * delta[2]);
+        }
+        const double count =
+            static_cast<double>(std::max<std::size_t>(1, world.ball().members.size()));
+        along = static_cast<float>(alongSum / count);
+        across = static_cast<float>(acrossSum / count);
+    };
+
+    float alongBefore = 0.0F;
+    float acrossBefore = 0.0F;
+    spread(alongBefore, acrossBefore);
+
+    world.setPrayerState(true, 1.0F, leftAnchor, rightAnchor);
+    for (int i = 0; i < 60; ++i) {
+        world.stepFixed();
+    }
+    float alongAfter = 0.0F;
+    float acrossAfter = 0.0F;
+    spread(alongAfter, acrossAfter);
+    require(acrossAfter < acrossBefore * 0.85F,
+            "prayer bridge did not compress across the palm axis");
+    require(alongAfter > acrossAfter,
+            "prayer bridge did not stretch along the palm axis");
+
+    world.setPrayerState(false, 0.0F, leftAnchor, rightAnchor);
+    require(world.ball().phase == BallPhase::Inactive,
+            "separating the palms did not release the bridge");
+    require(world.stats().explodingCount > 0,
+            "bridge release did not burst the stored charge");
+}
+
 void testCameraRoundTrip() {    Camera3D camera;
     camera.yawRad = 0.21F;
     camera.pitchRad = -0.09F;
@@ -293,10 +342,12 @@ int main() {
         testFreezeContinuity();
         testImpactPulseEnvelope();
         testChargeRingAndFeedbackEnvelopes();
+        testPrayerBridgeCompression();
         testCameraRoundTrip();
         std::cout << "Particle world tests passed: deterministic pool, palm gather, explosion, "
                      "directed launch, burst, freeze continuity, impact pulse, charging ring, "
-                     "freeze/hand-loss feedback and camera projection.\n";
+                     "freeze/hand-loss feedback, prayer bridge compression and camera "
+                     "projection.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Particle world test failed: " << exception.what() << '\n';

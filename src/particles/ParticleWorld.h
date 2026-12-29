@@ -34,6 +34,10 @@ public:
     bool frozen() const { return frozen_; }
     // Drives the particle-side "the light lets go" hint; no UI element is added.
     void setHandFeedback(bool handLost);
+    // Two-palm bridge: particles charge between the palms, compress along the
+    // palm axis while held, and burst apart on separation.
+    void setPrayerState(bool active, float compression, const cv::Vec3f& leftAnchor,
+                        const cv::Vec3f& rightAnchor);
 
     void advance(double realDeltaSeconds);
     void stepFixed(float dt = 1.0F / 60.0F);
@@ -95,6 +99,9 @@ private:
     bool handLost_ = false;
     float freezeTone_ = 0.0F;
     float handFade_ = 0.0F;
+    bool prayerActive_ = false;
+    float prayerCompression_ = 0.0F;
+    cv::Vec3f prayerAxis_{1.0F, 0.0F, 0.0F};
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};
     cv::Vec3f pendingLaunchDirection_{1.0F, 0.0F, 0.0F};

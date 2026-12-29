@@ -119,6 +119,9 @@ void ParticleWorld::reset() {
     handLost_ = false;
     freezeTone_ = 0.0F;
     handFade_ = 0.0F;
+    prayerActive_ = false;
+    prayerCompression_ = 0.0F;
+    prayerAxis_ = {1.0F, 0.0F, 0.0F};
     palmTargetActive_ = false;
     ball_ = {};
     for (Particle& particle : particles_) {
@@ -196,6 +199,43 @@ void ParticleWorld::setFrozen(bool frozen) {
 
 void ParticleWorld::setHandFeedback(bool handLost) {
     handLost_ = handLost;
+}
+
+void ParticleWorld::setPrayerState(bool active, float compression,
+                                   const cv::Vec3f& leftAnchor,
+                                   const cv::Vec3f& rightAnchor) {
+    const float clampedCompression = std::clamp(compression, 0.0F, 1.0F);
+    const cv::Vec3f midpoint = (leftAnchor + rightAnchor) * 0.5F;
+    if (active && !prayerActive_) {
+        prayerAxis_ = normalizedOr(rightAnchor - leftAnchor, {1.0F, 0.0F, 0.0F});
+        prayerCompression_ = clampedCompression;
+        prayerActive_ = !frozen_;
+        if (prayerActive_) {
+            // The bridge core charges up exactly like a held gather.
+            startGather(midpoint);
+            if (ball_.phase == BallPhase::Gathering) {
+                ball_.center = midpoint;
+            }
+        }
+        return;
+    }
+    if (!active && prayerActive_) {
+        prayerActive_ = false;
+        if (!frozen_ && ball_.phase == BallPhase::Gathering) {
+            const float strength = 0.82F + 0.62F * prayerCompression_;
+            explodeBall(ball_.center, {}, strength, 1.0F, prayerAxis_, 0.70F);
+            spawnShockwave(ball_.center, std::clamp(strength, 0.75F, 1.35F));
+        }
+        prayerCompression_ = 0.0F;
+        return;
+    }
+    if (!prayerActive_) {
+        return;
+    }
+    prayerCompression_ = clampedCompression;
+    if (ball_.phase == BallPhase::Gathering) {
+        ball_.center = midpoint;
+    }
 }
 
 void ParticleWorld::handleGestureEvents(const std::vector<gesture::GestureEvent>& events,
@@ -405,6 +445,15 @@ void ParticleWorld::updateGathering(float dt) {
             radius * std::sin(particle.orbitElevation) + lift,
             radius * cosElevation * std::sin(particle.orbitAngle) + curl * 0.55F,
         };
+        if (prayerActive_) {
+            // Stretch along the palm axis and squeeze across it, so the charge
+            // reads as a light bridge between two palms instead of a round orb.
+            const float along = offset.dot(prayerAxis_);
+            const float stretch = 1.0F + 0.95F * (1.0F - prayerCompression_);
+            const float squeeze = 0.52F + 0.48F * (1.0F - prayerCompression_);
+            offset = prayerAxis_ * (along * stretch) +
+                     (offset - prayerAxis_ * along) * squeeze;
+        }
         const cv::Vec3f target = ball_.center + offset;
         cv::Vec3f acceleration = (target - particle.position) * (omega * omega) -
                                  particle.velocity * damping;
@@ -429,6 +478,10 @@ void ParticleWorld::updateGathering(float dt) {
         } else if (particle.visualRole == ParticleVisualRole::EnergyRing) {
             roleSize = 0.92F;
             particle.brightness = std::min(1.0F, particle.brightness * 1.22F);
+        }
+        if (prayerActive_) {
+            particle.brightness =
+                std::min(1.0F, particle.brightness * (1.0F + 0.35F * prayerCompression_));
         }
         particle.sizeWorld = (0.0060F + 0.0075F * particle.orbitRadius / 0.35F) *
                              roleSize * std::sqrt(orbSizeScale_);

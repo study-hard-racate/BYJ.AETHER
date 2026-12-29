@@ -56,6 +56,8 @@ const char* toString(GestureEventType type) {
         case GestureEventType::LeftPinchEnded: return "LeftPinchEnded";
         case GestureEventType::RightPinchStarted: return "RightPinchStarted";
         case GestureEventType::RightPinchEnded: return "RightPinchEnded";
+        case GestureEventType::PrayerCompressed: return "PrayerCompressed";
+        case GestureEventType::PrayerReleased: return "PrayerReleased";
     }
     return "UnknownEvent";
 }

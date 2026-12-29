@@ -1033,6 +1033,11 @@ void VisionWorker::run() {
             particleWorld.setHandFeedback(
                 gestureState.unlocked &&
                 (gestureState.right.recentlyLost || gestureState.left.recentlyLost));
+            const cv::Vec3f prayerLeftWorld = camera.unprojectToPlaneZ(
+                gestureState.left.palmCenterPx, frame.cols, frame.rows, 0.0F);
+            particleWorld.setPrayerState(gestureState.prayer.active,
+                                         gestureState.prayer.compression,
+                                         prayerLeftWorld, palmTargetWorld);
             failureStage = QStringLiteral("particle simulation");
             particleWorld.handleGestureEvents(gestureState.events, gestureState);
             particleWorld.advance(frameDelta);

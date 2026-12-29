@@ -67,6 +67,20 @@ enum class GestureEventType {
     LeftPinchEnded,
     RightPinchStarted,
     RightPinchEnded,
+    // Both palms facing each other, compressed into a light bridge.
+    PrayerCompressed,
+    // Palms separated again; the stored charge is released.
+    PrayerReleased,
+};
+
+// Two-palm bridge state. Kept separate from InteractionMode so gather/freeze
+// stay untouched, while the exclusivity rules live in the engine.
+struct PrayerState {
+    bool active = false;
+    // 0..1 while the bridge is held; feeds the particle compression.
+    float compression = 0.0F;
+    float gapPalmWidths = 0.0F;
+    cv::Point2f centerPx{};
 };
 
 struct GestureConfig {
@@ -86,6 +100,14 @@ struct GestureConfig {
     double launchNetDisplacementPalmWidths = 0.30;
     double launchStraightness = 0.7;
     float flingSensitivity = 1.0F;
+
+    // Prayer bridge: both palms open and facing each other must hold the gap
+    // band for prayerHoldSec before it engages, which is what keeps a casual
+    // two-hand pose from firing it.
+    double prayerHoldSec = 0.28;
+    double prayerMinGapPalmWidths = 0.30;
+    double prayerMaxGapPalmWidths = 1.05;
+    double prayerCompressionSec = 0.55;
 
     // Personal calibration nudges these feature boundaries while the finger
     // count / straightness structure stays fixed. Defaults match the original
@@ -155,6 +177,7 @@ struct GestureSnapshot {
     HandSnapshot left;
     HandSnapshot right;
     GestureGuidanceState guidance;
+    PrayerState prayer;
     std::vector<GestureEvent> events;
 };
 

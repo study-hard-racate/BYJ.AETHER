@@ -83,6 +83,9 @@ private:
     double lastUpdateTimestampSec_ = -1.0;
     float unlockProgress_ = 0.0F;
     bool rolesSwapped_ = false;
+    bool prayerActive_ = false;
+    double prayerStartSec_ = -1.0;
+    float prayerCompression_ = 0.0F;
 };
 
 }  // namespace aether::gesture

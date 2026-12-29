@@ -66,6 +66,9 @@ void GestureEngine::clearSessionStateKeepTrackers() {
     neutralStartSec_ = -1.0;
     lastUpdateTimestampSec_ = -1.0;
     unlockProgress_ = 0.0F;
+    prayerActive_ = false;
+    prayerStartSec_ = -1.0;
+    prayerCompression_ = 0.0F;
     for (SideTracker* tracker : {&left_, &right_}) {
         tracker->pendingPosture = HandPosture::Unknown;
         tracker->confirmedPosture = HandPosture::Unknown;
@@ -455,6 +458,19 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         }
     }
 
+    // Prayer bridge candidacy is evaluated before the freeze rule, so two open
+    // palms facing each other cannot be read as "control hand open = freeze".
+    const float prayerAverageWidth = std::max(
+        1.0F, (controlTracker.smoothedPalmWidthPx + actionTracker.smoothedPalmWidthPx) * 0.5F);
+    const float prayerGap = distance(controlTracker.smoothedCenterPx,
+                                     actionTracker.smoothedCenterPx) / prayerAverageWidth;
+    const bool prayerPosture = controlTracker.observed && actionTracker.observed &&
+                               controlTracker.rawPosture == HandPosture::Open &&
+                               actionTracker.rawPosture == HandPosture::Open;
+    const bool prayerNear = prayerPosture &&
+                            prayerGap >= static_cast<float>(config_.prayerMinGapPalmWidths) &&
+                            prayerGap <= static_cast<float>(config_.prayerMaxGapPalmWidths);
+
     if (unlocked_) {
         const auto pinchEvent = [&](HandSide side, const Transition& transition,
                                     GestureSnapshot& output) {
@@ -524,7 +540,7 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         if (controlTransition.changed) {
             if (controlTransition.to == HandPosture::Open &&
                 controlTransition.from != HandPosture::Open &&
-                mode_ != InteractionMode::Frozen) {
+                mode_ != InteractionMode::Frozen && !prayerNear) {
                 mode_ = InteractionMode::Frozen;
                 snapshot.events.push_back(
                     {GestureEventType::LeftFreeze, timestampSec,
@@ -544,6 +560,54 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             mode_ = InteractionMode::Idle;
         }
     }
+
+    // Prayer bridge: hold two open palms facing each other inside the gap band
+    // for prayerHoldSec to engage; separating them, changing posture, freezing or
+    // gathering releases the stored charge. Exclusivity is enforced here so the
+    // gather/freeze rules above stay untouched.
+    if (unlocked_) {
+        const bool prayerBlocked = mode_ == InteractionMode::Frozen ||
+                                   mode_ == InteractionMode::RightGathering;
+        if (!prayerActive_) {
+            prayerCompression_ = 0.0F;
+            if (prayerNear && !prayerBlocked) {
+                if (prayerStartSec_ < 0.0) {
+                    prayerStartSec_ = timestampSec;
+                }
+                if (timestampSec - prayerStartSec_ >= config_.prayerHoldSec) {
+                    prayerActive_ = true;
+                    prayerCompression_ = 0.0F;
+                    snapshot.events.push_back({GestureEventType::PrayerCompressed,
+                                               timestampSec, ReleaseIntent::None, {}});
+                }
+            } else {
+                prayerStartSec_ = -1.0;
+            }
+        } else if (!prayerNear || prayerBlocked) {
+            snapshot.events.push_back({GestureEventType::PrayerReleased, timestampSec,
+                                       ReleaseIntent::Explode, {}});
+            prayerActive_ = false;
+            prayerStartSec_ = -1.0;
+            prayerCompression_ = 0.0F;
+        } else {
+            const float frameGapSec = static_cast<float>(std::min(
+                std::clamp(sampleGapSec, 0.0, 0.25),
+                static_cast<double>(config_.prayerCompressionSec)));
+            prayerCompression_ = std::clamp(
+                prayerCompression_ +
+                    frameGapSec / static_cast<float>(std::max(1.0e-3, config_.prayerCompressionSec)),
+                0.0F, 1.0F);
+        }
+    } else {
+        prayerActive_ = false;
+        prayerStartSec_ = -1.0;
+        prayerCompression_ = 0.0F;
+    }
+    snapshot.prayer.active = prayerActive_;
+    snapshot.prayer.compression = prayerCompression_;
+    snapshot.prayer.gapPalmWidths = prayerGap;
+    snapshot.prayer.centerPx =
+        (controlTracker.smoothedCenterPx + actionTracker.smoothedCenterPx) * 0.5F;
 
     snapshot.unlocked = unlocked_;
     snapshot.unlockProgress = unlockProgress_;
