@@ -327,6 +327,7 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
 
     const particles::VisualTuning tuning = loadVisualTuning();
     panel_->setVisualTuning(tuning);
+    panel_->setVisualPreset(static_cast<int>(loadVisualPreset()));
     worker_->setVisualTuning(tuning);
     immersiveActive_ = tuning.immersivePresentation;
     applyPresentationState();
@@ -388,6 +389,19 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
         statusLabel_->setText(
             QStringLiteral("新手引导已重新开始：按提示依次完成四个动作，也可以随时跳过。"));
     });
+    connect(panel_, &ControlPanel::visualPresetRequested, this, [this](int presetCode) {
+        const particles::VisualPreset preset =
+            static_cast<particles::VisualPreset>(std::clamp(presetCode, 0, 2));
+        const particles::VisualTuning applied =
+            particles::applyVisualPreset(preset, panel_->visualTuning());
+        panel_->setVisualTuning(applied);
+        worker_->setVisualTuning(applied);
+        saveVisualTuning(applied);
+        saveVisualPreset(preset);
+        statusLabel_->setText(
+            QStringLiteral("已切换画面预设：%1（甩出灵敏度与显示选项保持不变）")
+                .arg(QString::fromLatin1(particles::visualPresetKey(preset))));
+    });
 
     connect(worker_, &VisionWorker::frameReady, this, &MainWindow::onFrameReady,
             Qt::QueuedConnection);
@@ -436,6 +450,19 @@ MainWindow::MainWindow(VisionWorker* worker, double autoExitDuration, QWidget* p
 
 particles::VisualTuning MainWindow::loadVisualTuning() {
     return readVisualTuning();
+}
+
+particles::VisualPreset MainWindow::loadVisualPreset() {
+    QSettings settings = visualSettings();
+    const QString key = settings.value(QStringLiteral("visual/preset"),
+                                       QStringLiteral("nebula")).toString();
+    return particles::visualPresetFromKey(key.toUtf8().constData());
+}
+
+void MainWindow::saveVisualPreset(particles::VisualPreset preset) {
+    QSettings settings = visualSettings();
+    settings.setValue(QStringLiteral("visual/preset"),
+                      QString::fromLatin1(particles::visualPresetKey(preset)));
 }
 
 void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {

@@ -25,6 +25,8 @@ public:
 
     void setVisualTuning(const particles::VisualTuning& tuning);
     particles::VisualTuning visualTuning() const { return tuning_; }
+    // Selects the saved preset without emitting an apply request.
+    void setVisualPreset(int presetCode);
 
     void setCalibrationStatus(const QString& phase, double progress,
                               int fistCount, int fistRejected,
@@ -38,6 +40,7 @@ public:
 
 signals:
     void visualTuningChanged(const particles::VisualTuning& tuning);
+    void visualPresetRequested(int presetCode);
     void captureRequested(int postureCode);
     void applyCalibrationRequested();
     void resetCalibrationRequested();
@@ -69,6 +72,7 @@ private:
     QCheckBox* videoEnhancementCheck_ = nullptr;
     QCheckBox* immersiveCheck_ = nullptr;
     QComboBox* rendererBackendCombo_ = nullptr;
+    QComboBox* presetCombo_ = nullptr;
     QCheckBox* screenshotCheck_ = nullptr;
     QLabel* screenshotStatus_ = nullptr;
     QLabel* cameraStatus_ = nullptr;

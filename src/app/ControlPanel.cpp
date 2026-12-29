@@ -1,5 +1,7 @@
 #include "app/ControlPanel.h"
 
+#include "particles/VisualPresets.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -155,6 +157,24 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     occlusionCheck_ = new QCheckBox(QStringLiteral("人体遮挡 · 后景粒子与光晕"), visualCard);
     occlusionCheck_->setToolTip(QStringLiteral("关闭后所有粒子都会显示在人物前方"));
     visualLayout->addWidget(occlusionCheck_);
+
+    auto* presetRow = new QHBoxLayout();
+    presetRow->setContentsMargins(0, 0, 0, 0);
+    auto* presetLabel = new QLabel(QStringLiteral("画面预设"), visualCard);
+    presetLabel->setObjectName(QStringLiteral("sliderTitle"));
+    presetCombo_ = new QComboBox(visualCard);
+    presetCombo_->setToolTip(
+        QStringLiteral("一键切换整体观感；会覆盖画面类滑杆，不改动甩出灵敏度、遮挡、渲染后端与沉浸设置"));
+    presetCombo_->addItem(QStringLiteral("星云 · 默认"), static_cast<int>(particles::VisualPreset::Nebula));
+    presetCombo_->addItem(QStringLiteral("水墨 · 克制"), static_cast<int>(particles::VisualPreset::Ink));
+    presetCombo_->addItem(QStringLiteral("极简 · 轻盈"), static_cast<int>(particles::VisualPreset::Minimal));
+    presetCombo_->setStyleSheet(QStringLiteral(
+        "QComboBox { color: #dce8f8; background: #17263d; border: 1px solid #2a4767; "
+        "border-radius: 7px; padding: 4px 8px; } QComboBox QAbstractItemView { "
+        "background: #101c30; color: #dce8f8; selection-background-color: #24596a; }"));
+    presetRow->addWidget(presetLabel, 1);
+    presetRow->addWidget(presetCombo_, 1);
+    visualLayout->addLayout(presetRow);
 
     videoEnhancementCheck_ = new QCheckBox(
         QStringLiteral("自动曝光、肤色保护与清晰度校正"), visualCard);
@@ -414,6 +434,10 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
             rendererBackendCombo_->itemData(index).toInt());
         emit visualTuningChanged(tuning_);
     });
+    connect(presetCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (updating_ || index < 0) return;
+        emit visualPresetRequested(presetCombo_->itemData(index).toInt());
+    });
     connect(screenshotCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         screenshotStatus_->setText(checked
                                        ? QStringLiteral("本次运行截图保存：正在开启…")
@@ -519,6 +543,16 @@ void ControlPanel::setVisualTuning(const particles::VisualTuning& tuning) {
         0, rendererBackendCombo_->findData(static_cast<int>(tuning_.rendererBackend))));
     updating_ = false;
     updateTuningLabels();
+}
+
+void ControlPanel::setVisualPreset(int presetCode) {
+    if (presetCombo_ == nullptr) {
+        return;
+    }
+    updating_ = true;
+    presetCombo_->setCurrentIndex(
+        std::max(0, presetCombo_->findData(presetCode)));
+    updating_ = false;
 }
 
 void ControlPanel::updateTuningLabels() {

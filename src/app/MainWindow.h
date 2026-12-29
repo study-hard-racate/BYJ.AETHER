@@ -2,6 +2,7 @@
 
 #include "app/OnboardingCoach.h"
 #include "app/VisionWorker.h"
+#include "particles/VisualPresets.h"
 #include "particles/VisualSettings.h"
 
 #include <QMainWindow>
@@ -27,6 +28,8 @@ public:
 
     static particles::VisualTuning loadVisualTuning();
     static void saveVisualTuning(const particles::VisualTuning& tuning);
+    static particles::VisualPreset loadVisualPreset();
+    static void saveVisualPreset(particles::VisualPreset preset);
 
 protected:
     void closeEvent(QCloseEvent* event) override;

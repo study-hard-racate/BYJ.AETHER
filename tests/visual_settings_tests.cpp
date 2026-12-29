@@ -1,5 +1,7 @@
 #include "app/MainWindow.h"
 
+#include "particles/VisualPresets.h"
+
 #include <QCoreApplication>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -80,8 +82,23 @@ int main(int argc, char** argv) {
         }());
         require(clamped.nearBokehRadiusPx == 24.0F,
                 "near-bokeh radius was not clamped to the slider maximum");
+
+        // Preset name persistence shares the same ini file as the sliders.
+        aether::app::MainWindow::saveVisualPreset(aether::particles::VisualPreset::Minimal);
+        require(aether::app::MainWindow::loadVisualPreset() ==
+                    aether::particles::VisualPreset::Minimal,
+                "selected preset name did not survive QSettings reload");
+        {
+            QSettings legacySettings(QSettings::IniFormat, QSettings::UserScope,
+                                     QStringLiteral("AETHER"), QStringLiteral("AETHER"));
+            legacySettings.remove(QStringLiteral("visual/preset"));
+            legacySettings.sync();
+        }
+        require(aether::app::MainWindow::loadVisualPreset() ==
+                    aether::particles::VisualPreset::Nebula,
+                "a config without a preset key did not fall back to the nebula look");
         std::cout << "Visual settings tests passed: advanced save/reload, legacy defaults, "
-                     "NaN fallback and range clamping.\n";
+                     "NaN fallback, range clamping and preset persistence.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Visual settings test failed: " << exception.what() << '\n';

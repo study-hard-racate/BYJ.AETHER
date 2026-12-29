@@ -340,6 +340,13 @@ if(BUILD_TESTING)
     target_link_libraries(aether_onboarding_tests PRIVATE aether_vision)
     add_test(NAME aether_onboarding COMMAND aether_onboarding_tests)
 
+    add_executable(aether_visual_preset_tests
+        tests/visual_preset_tests.cpp
+        src/particles/VisualPresets.h
+    )
+    target_link_libraries(aether_visual_preset_tests PRIVATE aether_vision)
+    add_test(NAME aether_visual_presets COMMAND aether_visual_preset_tests)
+
     add_executable(aether_fling_rate_replay_tests
         tests/fling_rate_replay_tests.cpp
     )
