@@ -116,6 +116,9 @@ void ParticleWorld::reset() {
     accumulator_ = 0.0;
     nextGroupId_ = 0;
     frozen_ = false;
+    handLost_ = false;
+    freezeTone_ = 0.0F;
+    handFade_ = 0.0F;
     palmTargetActive_ = false;
     ball_ = {};
     for (Particle& particle : particles_) {
@@ -189,6 +192,10 @@ void ParticleWorld::setFrozen(bool frozen) {
             particle.locallyActive = false;
         }
     }
+}
+
+void ParticleWorld::setHandFeedback(bool handLost) {
+    handLost_ = handLost;
 }
 
 void ParticleWorld::handleGestureEvents(const std::vector<gesture::GestureEvent>& events,
@@ -296,7 +303,16 @@ void ParticleWorld::startGather(const cv::Vec3f& target) {
         particle.velocity = {0.0F, 0.0F, 0.0F};
         particle.orbitAngle = random01() * kTwoPi;
         const float rolePick = random01();
-        if (rolePick < 0.13F) {
+        const bool ringMember = (i % 14) == 0;
+        if (ringMember) {
+            // Every 14th member sits on one flat, tight band: the charging ring.
+            // Reusing gathered particles keeps both backends in sync for free.
+            particle.visualRole = ParticleVisualRole::EnergyRing;
+            particle.orbitRadius = 0.238F + 0.016F * random01();
+            particle.orbitAngularSpeed = 0.80F + random01() * 0.24F;
+            particle.orbitElevation = 0.0F;
+            particle.baseBrightness = 0.90F + random01() * 0.10F;
+        } else if (rolePick < 0.13F) {
             // Dense incandescent core so the gathered orb has a real centre.
             particle.visualRole = ParticleVisualRole::EnergyCore;
             particle.orbitRadius = 0.022F + 0.062F * std::cbrt(random01());
@@ -410,6 +426,9 @@ void ParticleWorld::updateGathering(float dt) {
             roleSize = 0.88F;
         } else if (particle.visualRole == ParticleVisualRole::EnergyAura) {
             roleSize = 1.55F;
+        } else if (particle.visualRole == ParticleVisualRole::EnergyRing) {
+            roleSize = 0.92F;
+            particle.brightness = std::min(1.0F, particle.brightness * 1.22F);
         }
         particle.sizeWorld = (0.0060F + 0.0075F * particle.orbitRadius / 0.35F) *
                              roleSize * std::sqrt(orbSizeScale_);
@@ -597,11 +616,25 @@ void ParticleWorld::stepFixed(float dt) {
 }
 
 void ParticleWorld::advance(double realDeltaSeconds) {
+    const double clampedDelta = std::clamp(realDeltaSeconds, 0.0, 0.12);
+    // Feedback envelopes keep running while frozen so "solidifying" and "hand
+    // lost" both read without a single UI element.
+    const float deltaSec = static_cast<float>(clampedDelta);
+    if (frozen_) {
+        freezeTone_ = std::min(1.0F, freezeTone_ + deltaSec / 0.30F);
+    } else {
+        freezeTone_ = std::max(0.0F, freezeTone_ - deltaSec / 0.22F);
+    }
+    if (handLost_) {
+        handFade_ = std::min(1.0F, handFade_ + deltaSec / 0.45F);
+    } else {
+        handFade_ = std::max(0.0F, handFade_ - deltaSec / 0.80F);
+    }
     if (frozen_) {
         accumulator_ = 0.0;
         return;
     }
-    accumulator_ += std::clamp(realDeltaSeconds, 0.0, 0.12);
+    accumulator_ += clampedDelta;
     int steps = 0;
     while (accumulator_ + 1.0e-9 >= fixedStep_ && steps < 3) {
         stepFixed(fixedStep_);
@@ -722,6 +755,8 @@ ParticleWorldStats ParticleWorld::stats() const {
         pulse += shockwave.strength * remaining * remaining;
     }
     result.impactPulse = std::clamp(pulse, 0.0F, 1.0F);
+    result.freezeTone = std::clamp(freezeTone_, 0.0F, 1.0F);
+    result.handFade = std::clamp(handFade_, 0.0F, 1.0F);
     result.frozen = frozen_;
     result.sceneTimeSec = sceneTime_;
     return result;

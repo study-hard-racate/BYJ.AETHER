@@ -32,6 +32,8 @@ public:
                              const gesture::GestureSnapshot& gesture);
     void setFrozen(bool frozen);
     bool frozen() const { return frozen_; }
+    // Drives the particle-side "the light lets go" hint; no UI element is added.
+    void setHandFeedback(bool handLost);
 
     void advance(double realDeltaSeconds);
     void stepFixed(float dt = 1.0F / 60.0F);
@@ -90,6 +92,9 @@ private:
     std::uint32_t nextGeneration_ = 0;
     LocalGrabField localField_;
     bool frozen_ = false;
+    bool handLost_ = false;
+    float freezeTone_ = 0.0F;
+    float handFade_ = 0.0F;
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};
     cv::Vec3f pendingLaunchDirection_{1.0F, 0.0F, 0.0F};

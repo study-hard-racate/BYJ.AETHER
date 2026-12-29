@@ -200,8 +200,78 @@ void testImpactPulseEnvelope() {
             "expired shockwave was not recycled");
 }
 
-void testCameraRoundTrip() {
-    Camera3D camera;
+void testChargeRingAndFeedbackEnvelopes() {
+    ParticleWorld world(2000, 42U);
+    require(world.stats().freezeTone == 0.0F && world.stats().handFade == 0.0F,
+            "feedback envelopes must be idle on an untouched scene");
+
+    const cv::Vec3f target{0.0F, 0.0F, 0.0F};
+    beginGather(world, target);
+    for (int i = 0; i < 45; ++i) {
+        world.stepFixed();
+    }
+
+    int ringCount = 0;
+    double radiusSum = 0.0;
+    float radiusMin = 1.0e9F;
+    float radiusMax = 0.0F;
+    for (int index : world.ball().members) {
+        const Particle& particle = world.particles()[static_cast<std::size_t>(index)];
+        if (particle.visualRole != ParticleVisualRole::EnergyRing) {
+            continue;
+        }
+        ++ringCount;
+        const float radius = cv::norm(particle.position - target);
+        radiusSum += radius;
+        radiusMin = std::min(radiusMin, radius);
+        radiusMax = std::max(radiusMax, radius);
+        require(particle.orbitElevation == 0.0F,
+                "charging ring particles must stay on one flat band");
+    }
+    require(ringCount >= static_cast<int>(world.ball().members.size() / 16),
+            "gather no longer forms a charging ring");
+    const float ringMeanRadius = static_cast<float>(radiusSum / static_cast<double>(ringCount));
+    require(ringMeanRadius > 0.12F && ringMeanRadius < 0.34F,
+            "charging ring radius drifted away from the orb surface");
+    require(radiusMax - radiusMin < ringMeanRadius * 0.5F,
+            "charging ring particles are not clustered into a readable band");
+
+    // Freeze: the tone ramps in while time is held, then decays after release.
+    world.setFrozen(true);
+    const double frozenSceneTime = world.stats().sceneTimeSec;
+    for (int i = 0; i < 2; ++i) {
+        world.advance(0.1);
+    }
+    const float midTone = world.stats().freezeTone;
+    require(midTone > 0.45F && midTone < 0.85F, "freeze tone did not ramp smoothly");
+    for (int i = 0; i < 3; ++i) {
+        world.advance(0.1);
+    }
+    require(world.stats().freezeTone >= 0.99F, "freeze tone never solidified");
+    require(std::abs(world.stats().sceneTimeSec - frozenSceneTime) < 1.0e-9,
+            "freeze feedback must not advance the simulation clock");
+
+    world.setFrozen(false);
+    for (int i = 0; i < 4; ++i) {
+        world.advance(0.1);
+    }
+    require(world.stats().freezeTone == 0.0F, "freeze tone did not clear after resume");
+
+    // Hand loss: fade in while lost, then ease back once the hand returns.
+    world.setHandFeedback(true);
+    for (int i = 0; i < 6; ++i) {
+        world.advance(0.1);
+    }
+    require(world.stats().handFade >= 0.99F, "lost hand never faded the field");
+
+    world.setHandFeedback(false);
+    for (int i = 0; i < 9; ++i) {
+        world.advance(0.1);
+    }
+    require(world.stats().handFade == 0.0F, "hand fade did not recover after reacquire");
+}
+
+void testCameraRoundTrip() {    Camera3D camera;
     camera.yawRad = 0.21F;
     camera.pitchRad = -0.09F;
     const cv::Point2f pixel{931.0F, 247.0F};
@@ -222,9 +292,11 @@ int main() {
         testLaunchFlightAndBurst();
         testFreezeContinuity();
         testImpactPulseEnvelope();
+        testChargeRingAndFeedbackEnvelopes();
         testCameraRoundTrip();
         std::cout << "Particle world tests passed: deterministic pool, palm gather, explosion, "
-                     "directed launch, burst, freeze continuity, impact pulse and camera projection.\n";
+                     "directed launch, burst, freeze continuity, impact pulse, charging ring, "
+                     "freeze/hand-loss feedback and camera projection.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Particle world test failed: " << exception.what() << '\n';

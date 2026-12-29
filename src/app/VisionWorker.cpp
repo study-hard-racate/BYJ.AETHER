@@ -1028,6 +1028,11 @@ void VisionWorker::run() {
             particleWorld.setPalmTargetWorld(
                 palmTargetWorld,
                 gestureState.unlocked && gestureState.right.active);
+            // Particle-side state feedback: a hand that just left the frame dims
+            // the field instead of popping a status banner.
+            particleWorld.setHandFeedback(
+                gestureState.unlocked &&
+                (gestureState.right.recentlyLost || gestureState.left.recentlyLost));
             failureStage = QStringLiteral("particle simulation");
             particleWorld.handleGestureEvents(gestureState.events, gestureState);
             particleWorld.advance(frameDelta);

@@ -704,8 +704,9 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         // Colours are BGR emission weights shared with the D3D11 backend. Cool
         // shells and warm cores keep separated radii on purpose: overlapping the
         // two hues at one radius is what used to turn the orb grey.
-        const look::RoleStyle style =
+        look::RoleStyle style =
             look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
+        look::applyFeedback(style, {worldStats.freezeTone, worldStats.handFade});
         const cv::Vec3f color = style.color.vec();
         float intensity = style.energy;
         float radiusPx = particle.sizeWorld * focal / current.depth * particleScale *

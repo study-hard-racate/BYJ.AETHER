@@ -478,8 +478,9 @@ float vectorLength(const cv::Vec3f& value) {
 }
 
 Style styleFor(const Particle& particle, const ParticleWorldStats& worldStats) {
-    const look::RoleStyle shared =
+    look::RoleStyle shared =
         look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
+    look::applyFeedback(shared, {worldStats.freezeTone, worldStats.handFade});
     Style style;
     style.bgr = shared.color.vec();
     style.intensity = shared.energy;

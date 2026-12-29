@@ -36,6 +36,9 @@ enum class ParticleVisualRole : std::uint8_t {
     EnergyShell,
     EnergyRibbon,
     EnergyAura,
+    // Tight bright band that forms while the orb charges. Drawn from gathered
+    // particles so both backends get the charging ring for free.
+    EnergyRing,
     InkPlume,
     Ember,
 };
@@ -102,6 +105,12 @@ struct ParticleWorldStats {
     // Decaying 0..1 impact envelope shared by both renderers so the burst
     // brightens bloom and exposure for a few frames after a release.
     float impactPulse = 0.0F;
+    // 0 = live scene, 1 = fully solidified: charged by the freeze hold and read
+    // by both renderers to cool and still the emission.
+    float freezeTone = 0.0F;
+    // 0 = tracked hand present, 1 = hand lost for a while. Fades the field so
+    // losing a hand reads as the light letting go instead of a status banner.
+    float handFade = 0.0F;
     bool frozen = false;
     double sceneTimeSec = 0.0;
 };

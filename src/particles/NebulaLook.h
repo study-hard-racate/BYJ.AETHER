@@ -67,6 +67,11 @@ inline RoleStyle roleStyle(ParticleVisualRole role, float brightness, float char
         case ParticleVisualRole::EnergyAura:
             style = {{0.62F, 0.46F, 0.36F}, brightness * 0.34F, 1.30F, 0.046F, 0.95F, true};
             break;
+        case ParticleVisualRole::EnergyRing:
+            // Charging band: colder and brighter than the shell so it reads as a
+            // drawn ring instead of thicker haze.
+            style = {{0.74F, 0.96F, 1.00F}, brightness * 0.86F, 0.72F, 0.050F, 1.60F, true};
+            break;
         case ParticleVisualRole::InkPlume:
             style = {{0.72F, 0.55F, 0.42F}, brightness * 0.42F, 1.18F, 0.058F, 0.90F, true};
             break;
@@ -78,6 +83,39 @@ inline RoleStyle roleStyle(ParticleVisualRole role, float brightness, float char
 }
 
 constexpr float kGatherShellInnerRatio = 0.60F;
+
+// State feedback shared by both backends. Both values are idle at 0 so the
+// default live scene is bit-identical to before this feedback existed.
+struct Feedback {
+    float freezeTone = 0.0F;
+    float handFade = 0.0F;
+};
+
+inline Rgb mixRgb(const Rgb& from, const Rgb& to, float amount) {
+    const float t = std::clamp(amount, 0.0F, 1.0F);
+    return {from.b + (to.b - from.b) * t, from.g + (to.g - from.g) * t,
+            from.r + (to.r - from.r) * t};
+}
+
+// Frozen time cools the whole field toward ice and slightly grows/settles each
+// sprite; a lost hand dims the field without touching layout. Applied after the
+// role table so freezing keeps hue relationships intact.
+inline void applyFeedback(RoleStyle& style, const Feedback& feedback) {
+    if (feedback.freezeTone <= 0.0F && feedback.handFade <= 0.0F) {
+        return;
+    }
+    constexpr Rgb kFrozenTint{0.86F, 0.74F, 0.62F};
+    if (feedback.freezeTone > 0.0F) {
+        const float tone = std::clamp(feedback.freezeTone, 0.0F, 1.0F);
+        style.color = mixRgb(style.color, kFrozenTint, 0.45F * tone);
+        style.energy *= 1.0F - 0.18F * tone;
+        style.radiusScale *= 1.0F + 0.06F * tone;
+        style.trailSeconds *= 1.0F - 0.55F * tone;
+    }
+    if (feedback.handFade > 0.0F) {
+        style.energy *= 1.0F - 0.42F * std::clamp(feedback.handFade, 0.0F, 1.0F);
+    }
+}
 
 struct GlowLayer {
     float radiusScale = 1.0F;
