@@ -67,12 +67,6 @@ void GestureEngine::clearSessionStateKeepTrackers() {
     neutralStartSec_ = -1.0;
     lastUpdateTimestampSec_ = -1.0;
     unlockProgress_ = 0.0F;
-    prayerActive_ = false;
-    prayerStartSec_ = -1.0;
-    prayerCompression_ = 0.0F;
-    prayerGapRecent_ = -1.0F;
-    prayerGapSampleSec_ = -1.0;
-    prayerApproachUntilSec_ = -1.0;
     for (SideTracker* tracker : {&left_, &right_}) {
         tracker->pendingPosture = HandPosture::Unknown;
         tracker->confirmedPosture = HandPosture::Unknown;
@@ -255,11 +249,6 @@ GestureEngine::Transition GestureEngine::updateObserved(
         transition.firstCandidateTimeSec = tracker.pendingSinceSec;
         tracker.confirmedPosture = tracker.pendingPosture;
         tracker.confirmedSinceSec = timestampSec;
-    }
-    // Remembered for the occlusion grace window: the last stable posture before a
-    // palm disappears behind the other one still counts as "open" for the bridge.
-    if (tracker.confirmedPosture != HandPosture::Unknown) {
-        tracker.gracePosture = tracker.confirmedPosture;
     }
 
     tracker.motionHistory.push_back({timestampSec, tracker.smoothedCenterPx,
@@ -601,7 +590,8 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     if (!unlocked_) {
         const bool bothNeutral = controlSide.observed && actionSide.observed &&
                                  controlSide.rawPosture == HandPosture::Neutral &&
-                                 actionSide.rawPosture == HandPosture::Neutral;        bool separated = false;
+                                 actionSide.rawPosture == HandPosture::Neutral;
+        bool separated = false;
         if (bothNeutral) {
             const float avgWidth = std::max(
                 1.0F, (controlSide.smoothedPalmWidthPx +
@@ -636,108 +626,6 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             unlockProgress_ = 0.0F;
         }
     }
-
-    // Prayer bridge candidacy is evaluated before the freeze rule, so two open
-    // palms facing each other cannot be read as "control hand open = freeze".
-    //
-    // Real poses press the palms against each other: one hand typically occludes
-    // the other and the palm centres nearly touch. So a palm that was tracked and
-    // went missing inside prayerHandGraceSec still counts (using its last known
-    // centre), the lower gap bound only rejects duplicate detections of the same
-    // hand, and "fingers squeezed together" postures are accepted as Neutral.
-    const float prayerAverageWidth = std::max(
-        1.0F, (controlSide.smoothedPalmWidthPx + actionSide.smoothedPalmWidthPx) * 0.5F);
-    const float prayerGap = distance(controlSide.smoothedCenterPx,
-                                     actionSide.smoothedCenterPx) / prayerAverageWidth;
-
-    const bool soloAliased = soloMode;
-    // Once the two palms have been inside the approach zone, an occluded palm is
-    // tolerated twice as long: pressing the palms together reliably hides one
-    // hand behind the other, and the user should not have to re-show it.
-    const double prayerGrace =
-        prayerApproachUntilSec_ >= timestampSec
-            ? config_.prayerHandGraceSec * 2.0
-            : config_.prayerHandGraceSec;
-    bool controlHeld = false;
-    bool actionHeld = false;
-    const auto sideUsable = [&](const SideTracker& tracker, bool& held) {
-        held = false;
-        if (tracker.observed) {
-            return true;
-        }
-        if (tracker.lastSeenSec < 0.0) {
-            return false;
-        }
-        held = timestampSec - tracker.lastSeenSec <= prayerGrace;
-        return held;
-    };
-    const auto sidePostureOk = [](const SideTracker& tracker) {
-        const HandPosture posture =
-            tracker.observed ? tracker.rawPosture : tracker.gracePosture;
-        return posture == HandPosture::Open || posture == HandPosture::Neutral;
-    };
-    const bool controlUsable = sideUsable(controlSide, controlHeld);
-    const bool actionUsable = sideUsable(actionSide, actionHeld);
-    const bool prayerHands = controlUsable && actionUsable && !soloAliased;
-    const bool prayerPosture = prayerHands && sidePostureOk(controlSide) &&
-                               sidePostureOk(actionSide);
-    // An occluded palm only knows its last centre, so allow a wider band while a
-    // side is held: the user is pressing the palms together and cannot show both.
-    const float prayerDistanceLimit =
-        (controlHeld || actionHeld)
-            ? static_cast<float>(config_.prayerMaxGapPalmWidths * 1.50)
-            : static_cast<float>(config_.prayerMaxGapPalmWidths);
-    const bool prayerDistance =
-        prayerGap >= static_cast<float>(config_.prayerMinGapPalmWidths) &&
-        prayerGap <= prayerDistanceLimit;
-    // Suppresses the freeze rule whenever the two palms are simply together.
-    const bool prayerNear = prayerPosture && prayerDistance;
-
-    // Wider approach zone: palms that are already close, or that are closing
-    // fast, take priority over the freeze rule. Opening the left palm while
-    // bringing the right one in is exactly how a real prayer pose starts, so
-    // freezing there would lock the user out of the bridge for good.
-    if (prayerGapSampleSec_ < 0.0 || timestampSec - prayerGapSampleSec_ >= 0.30) {
-        prayerGapRecent_ = prayerGap;
-        prayerGapSampleSec_ = timestampSec;
-    }
-    const bool prayerClosing =
-        prayerGapRecent_ > 0.0F && (prayerGapRecent_ - prayerGap) >= 0.45F;
-    // The approach zone is a two-hand event: a lone palm drifting toward where the
-    // other hand used to be must not count, otherwise it would suppress the freeze
-    // rule with only one hand on screen.
-    const bool prayerBothVisible = controlSide.observed && actionSide.observed;
-    const bool prayerApproach =
-        prayerBothVisible && prayerPosture &&
-        (prayerGap <= static_cast<float>(config_.prayerApproachGapPalmWidths) || prayerClosing);
-    if (prayerApproach) {
-        prayerApproachUntilSec_ = timestampSec + 1.20;
-    }
-
-    PrayerBlock prayerBlock = PrayerBlock::None;
-    if (soloAliased) {
-        // One-hand mode has no second palm by design, so keep the hint silent.
-        prayerBlock = PrayerBlock::None;
-    } else if (!prayerHands) {
-        prayerBlock = PrayerBlock::MissingHands;
-    } else if (!prayerPosture) {
-        prayerBlock = PrayerBlock::Posture;
-    } else if (!prayerDistance) {
-        prayerBlock = PrayerBlock::Distance;
-    } else if (mode_ == InteractionMode::Frozen) {
-        prayerBlock = PrayerBlock::Frozen;
-    } else if (mode_ == InteractionMode::RightGathering) {
-        prayerBlock = PrayerBlock::Gathering;
-    }
-
-    // Two open palms are a prayer intent at any distance, so they must never read
-    // as the freeze gesture. Strictly two *open* palms: a Neutral second hand is
-    // still "not an open palm" and keeps the original freeze semantics.
-    const auto palmOpenForPrayer = [](const SideTracker& tracker) {
-        return tracker.observed && tracker.rawPosture == HandPosture::Open;
-    };
-    const bool bothPalmsOpen =
-        !soloMode && palmOpenForPrayer(controlSide) && palmOpenForPrayer(actionSide);
 
     if (unlocked_) {
         const auto pinchEvent = [&](HandSide side, const Transition& transition,
@@ -812,8 +700,7 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         if (controlSideTransition.changed) {
             if (controlSideTransition.to == HandPosture::Open &&
                 controlSideTransition.from != HandPosture::Open &&
-                mode_ != InteractionMode::Frozen && !prayerApproach && !releaseConsumed &&
-                !bothPalmsOpen) {
+                mode_ != InteractionMode::Frozen && !releaseConsumed) {
                 mode_ = InteractionMode::Frozen;
                 snapshot.events.push_back(
                     {GestureEventType::LeftFreeze, timestampSec,
@@ -829,107 +716,15 @@ GestureSnapshot GestureEngine::update(double timestampSec,
             }
         }
 
-        // The bridge outranks an existing freeze: if both palms come together,
-        // thaw automatically instead of making the user fist first. Freezing with
-        // one lone palm keeps working because this needs both palms in the band.
-        if (mode_ == InteractionMode::Frozen && prayerNear) {
-            mode_ = InteractionMode::Idle;
-            snapshot.events.push_back(
-                {GestureEventType::LeftUnfreeze, timestampSec, ReleaseIntent::None, {}});
-        }
-
-        // Same rule for a wide prayer pose: two open palms anywhere on screen mean
-        // the user is starting the bridge, so a stale freeze must thaw immediately
-        // and leave the scene in the prayer candidate state.
-        if (mode_ == InteractionMode::Frozen && bothPalmsOpen) {
-            mode_ = InteractionMode::Idle;
-            snapshot.events.push_back(
-                {GestureEventType::LeftUnfreeze, timestampSec, ReleaseIntent::None, {}});
-        }
-
         if (mode_ == InteractionMode::RightGathering && !actionSide.active) {
             mode_ = InteractionMode::Idle;
         }
     }
 
-    // Mode-dependent prayer gate, recomputed after the freeze/gather rules so an
-    // automatic thaw can turn into a bridge on the very same frame.
-    if (!soloAliased && prayerHands && prayerPosture && prayerDistance) {
-        if (mode_ == InteractionMode::Frozen) {
-            prayerBlock = PrayerBlock::Frozen;
-        } else if (mode_ == InteractionMode::RightGathering) {
-            prayerBlock = PrayerBlock::Gathering;
-        } else {
-            prayerBlock = PrayerBlock::None;
-        }
-    }
-
-    // Prayer bridge: bring the two palms together (touching included) and hold
-    // for prayerHoldSec. Separating them, changing posture, freezing or gathering
-    // releases the stored charge. Exclusivity is enforced here so the gather and
-    // freeze rules above stay untouched.
-    float prayerHoldProgress = 0.0F;
-    bool prayerCandidate = false;
-    if (unlocked_) {
-        const bool engages = prayerBlock == PrayerBlock::None;
-        if (!prayerActive_) {
-            prayerCompression_ = 0.0F;
-            if (engages) {
-                if (prayerStartSec_ < 0.0) {
-                    prayerStartSec_ = timestampSec;
-                }
-                const double holdFor = std::max(1.0e-3, config_.prayerHoldSec);
-                prayerHoldProgress =
-                    static_cast<float>(std::clamp((timestampSec - prayerStartSec_) / holdFor,
-                                                  0.0, 1.0));
-                if (prayerHoldProgress >= 1.0F) {
-                    prayerActive_ = true;
-                    prayerCompression_ = 0.0F;
-                    prayerHoldProgress = 1.0F;
-                    snapshot.events.push_back({GestureEventType::PrayerCompressed,
-                                               timestampSec, ReleaseIntent::None, {}});
-                } else {
-                    prayerCandidate = true;
-                }
-            } else {
-                prayerStartSec_ = -1.0;
-            }
-        } else if (prayerBlock != PrayerBlock::None) {
-            snapshot.events.push_back({GestureEventType::PrayerReleased, timestampSec,
-                                       ReleaseIntent::Explode, {}});
-            prayerActive_ = false;
-            prayerStartSec_ = -1.0;
-            prayerCompression_ = 0.0F;
-        } else {
-            prayerHoldProgress = 1.0F;
-            const float frameGapSec = static_cast<float>(std::min(
-                std::clamp(sampleGapSec, 0.0, 0.25),
-                static_cast<double>(config_.prayerCompressionSec)));
-            prayerCompression_ = std::clamp(
-                prayerCompression_ +
-                    frameGapSec / static_cast<float>(std::max(1.0e-3, config_.prayerCompressionSec)),
-                0.0F, 1.0F);
-        }
-    } else {
-        prayerActive_ = false;
-        prayerStartSec_ = -1.0;
-        prayerCompression_ = 0.0F;
-    }
-    snapshot.prayer.active = prayerActive_;
-    snapshot.prayer.compression = prayerCompression_;
-    snapshot.prayer.gapPalmWidths = prayerGap;
-    snapshot.prayer.centerPx =
-        (controlSide.smoothedCenterPx + actionSide.smoothedCenterPx) * 0.5F;
-    snapshot.prayer.candidate = prayerCandidate;
-    snapshot.prayer.holdProgress = prayerHoldProgress;
-    snapshot.prayer.block = prayerBlock;
-    snapshot.prayer.bothHands = prayerHands;
-    snapshot.prayer.approach = prayerApproach;
-
     // Circle gesture: reuses the tracked index-fingertip trail of whichever hand
     // is actually drawing. Freezing does not block it (the user often freezes
-    // first), only a gather or an active bridge does.
-    if (unlocked_ && !prayerActive_) {
+    // first); only a gather does.
+    if (unlocked_) {
         const CircleTrace controlTrace = analyzeCircleTrace(controlSide, timestampSec);
         const CircleTrace actionTrace =
             soloMode ? CircleTrace{} : analyzeCircleTrace(actionSide, timestampSec);

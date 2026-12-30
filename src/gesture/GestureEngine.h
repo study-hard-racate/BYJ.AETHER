@@ -68,9 +68,6 @@ private:
         HandPosture rawPosture = HandPosture::Unknown;
         HandPosture pendingPosture = HandPosture::Unknown;
         HandPosture confirmedPosture = HandPosture::Unknown;
-        // Last stable posture, kept through the occlusion grace window so a palm
-        // hidden behind the other one does not read as an unknown posture.
-        HandPosture gracePosture = HandPosture::Unknown;
         double pendingSinceSec = -1.0;
         double confirmedSinceSec = -1.0;
         HandFeatures features;
@@ -106,12 +103,6 @@ private:
     double lastUpdateTimestampSec_ = -1.0;
     float unlockProgress_ = 0.0F;
     bool rolesSwapped_ = false;
-    bool prayerActive_ = false;
-    double prayerStartSec_ = -1.0;
-    float prayerCompression_ = 0.0F;
-    float prayerGapRecent_ = -1.0F;
-    double prayerGapSampleSec_ = -1.0;
-    double prayerApproachUntilSec_ = -1.0;
     double lastCircleSec_ = -1.0;
 };
 

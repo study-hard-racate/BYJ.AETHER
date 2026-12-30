@@ -237,18 +237,12 @@ int main(int argc, char** argv) {
         measure("explode", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "03_gpu_explode.jpg");
 
-        // Prayer bridge and circle ring: the two effects the latest field report
-        // called "invisible", captured on the pure black sky for direct review.
-        world.setPrayerState(true, 1.0F, {-0.55F, 0.05F, 0.0F}, {0.55F, 0.05F, 0.0F});
-        advanceSeconds(world, 0.9);
-        measure("prayer", gpu, cpu, world, tuning, mask,
-                outputDir.empty() ? std::filesystem::path{} : outputDir / "04_gpu_prayer.jpg");
-        world.setPrayerState(false, 0.0F, {-0.55F, 0.05F, 0.0F}, {0.55F, 0.05F, 0.0F});
-        advanceSeconds(world, 0.6);
+        // Circle ring: one of the interactive effects, captured on the pure black
+        // star sky for direct review.
         world.applyCircleVortex({0.0F, 0.05F, 0.0F}, 1, 1.0F);
         advanceSeconds(world, 0.70);
         measure("circle", gpu, cpu, world, tuning, mask,
-                outputDir.empty() ? std::filesystem::path{} : outputDir / "05_gpu_circle.jpg");
+                outputDir.empty() ? std::filesystem::path{} : outputDir / "04_gpu_circle.jpg");
 
         // Same ring under the lightest preset: the effect must not be dimmed by it.
         const VisualTuning minimalTuning =
@@ -260,7 +254,7 @@ int main(int argc, char** argv) {
         advanceSeconds(world, 0.70);
         measure("circle_minimal", gpu, cpu, world, minimalTuning, mask,
                 outputDir.empty() ? std::filesystem::path{}
-                                  : outputDir / "06_gpu_circle_minimal.jpg");
+                                  : outputDir / "05_gpu_circle_minimal.jpg");
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "GPU benchmark failed: " << exception.what() << '\n';

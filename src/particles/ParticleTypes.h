@@ -134,9 +134,6 @@ struct ParticleWorldStats {
     float handFade = 0.0F;
     bool frozen = false;
     bool vortexActive = false;
-    // 0..1 bloom boost while the two-palm bridge charges; both backends add it to
-    // their bloom gain so the bridge pulses visibly.
-    float prayerGlow = 0.0F;
     // 0..1 flash envelope of the circle gesture trigger (decays in ~0.42 s).
     float circleFlash = 0.0F;
     double sceneTimeSec = 0.0;

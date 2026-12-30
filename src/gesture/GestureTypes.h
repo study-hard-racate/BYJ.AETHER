@@ -67,23 +67,8 @@ enum class GestureEventType {
     LeftPinchEnded,
     RightPinchStarted,
     RightPinchEnded,
-    // Both palms facing each other, compressed into a light bridge.
-    PrayerCompressed,
-    // Palms separated again; the stored charge is released.
-    PrayerReleased,
     // Index fingertip traced a closed loop; spawns a vortex / star ring.
     CircleSwept,
-};
-
-// Why the prayer bridge is (not) engaged right now. Purely diagnostic: the live
-// overlay prints the reason so the user can see which gate is blocking.
-enum class PrayerBlock {
-    None = 0,
-    MissingHands,
-    Posture,
-    Distance,
-    Frozen,
-    Gathering,
 };
 
 // Why the circle gesture is (not) firing right now. Diagnostic only.
@@ -95,7 +80,6 @@ enum class CircleBlock {
     Shape,
     Sweep,
     Gathering,
-    Prayer,
     Cooldown,
 };
 
@@ -107,24 +91,6 @@ struct CircleState {
     float progress = 0.0F;
     int direction = 1;
     CircleBlock block = CircleBlock::None;
-};
-
-// Two-palm bridge state. Kept separate from InteractionMode so gather/freeze
-// stay untouched, while the exclusivity rules live in the engine.
-struct PrayerState {
-    bool active = false;
-    // 0..1 while the bridge is held; feeds the particle compression.
-    float compression = 0.0F;
-    float gapPalmWidths = 0.0F;
-    cv::Point2f centerPx{};
-    // Diagnostics: pose+distance accepted, waiting out prayerHoldSec.
-    bool candidate = false;
-    float holdProgress = 0.0F;
-    PrayerBlock block = PrayerBlock::None;
-    // Both palms usable this frame (or held through a short occlusion).
-    bool bothHands = false;
-    // Palms inside the wide approach zone (or closing fast): freeze yields here.
-    bool approach = false;
 };
 
 struct GestureConfig {
@@ -144,20 +110,6 @@ struct GestureConfig {
     double launchNetDisplacementPalmWidths = 0.30;
     double launchStraightness = 0.7;
     float flingSensitivity = 1.0F;
-
-    // Prayer bridge: both palms facing each other hold the gap band for
-    // prayerHoldSec. The lower bound only rejects two detections of the same
-    // hand, because pressing the palms together gets close to zero gap.
-    double prayerHoldSec = 0.25;
-    double prayerMinGapPalmWidths = 0.04;
-    // Stays below neutralSeparationPalmWidths (1.0) so the unlock pose can never
-    // look like a bridge, while still covering palms that are merely close.
-    double prayerMaxGapPalmWidths = 0.90;
-    // Wider zone in which the two palms are considered "coming together", so the
-    // bridge wins over the freeze rule before the gaps close fully.
-    double prayerApproachGapPalmWidths = 2.40;
-    double prayerHandGraceSec = 0.65;
-    double prayerCompressionSec = 0.55;
 
     // Circle gesture: a real fingertip loop takes 0.6-1.2 s, so the window has to
     // cover a full lap plus the closing arc. Shape gates reject swipes/tremor.
@@ -243,7 +195,6 @@ struct GestureSnapshot {
     HandSnapshot left;
     HandSnapshot right;
     GestureGuidanceState guidance;
-    PrayerState prayer;
     CircleState circle;
     std::vector<GestureEvent> events;
 };
@@ -251,8 +202,6 @@ struct GestureSnapshot {
 const char* toString(HandPosture posture);
 const char* toString(InteractionMode mode);
 const char* toString(GestureEventType type);
-// Short diagnostics label for the prayer bridge gate that is currently blocking.
-const char* toString(PrayerBlock block);
 // Short diagnostics label for the circle gesture gate that is currently blocking.
 const char* toString(CircleBlock block);
 const char* toString(ReleaseIntent intent);

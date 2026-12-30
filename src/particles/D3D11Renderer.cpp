@@ -1234,14 +1234,12 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     const bool bloomSourcesEmpty = fgEnergy.empty() && bgEnergy.empty() &&
                                    fgRibbons.empty() && bgRibbons.empty() &&
                                    fgRings.empty() && bgRings.empty();
-    // The prayer bridge pulses the fused final-PS bloom taps, matching the CPU
-    // renderer's bloom gain so both backends flare the same way.
-    const float prayerBloomGain =
-        1.0F + 1.50F * std::clamp(worldStats.prayerGlow, 0.0F, 1.0F);
+    // Bloom strength is preset-driven; both backends feed the same gain so they
+    // flare the same way.
     impl_->updateConstants(static_cast<float>(width), static_cast<float>(height),
                            0.0F, 0.0F,
                            !bloomSourcesEmpty && tuning.bloomStrength > 0.002F
-                               ? tuning.bloomStrength * prayerBloomGain
+                               ? tuning.bloomStrength
                                : 0.0F,
                            &videoGrade, worldStats.impactPulse);
     D3D11_VIEWPORT fullViewport{};

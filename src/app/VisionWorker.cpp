@@ -1058,11 +1058,6 @@ void VisionWorker::run() {
             particleWorld.setHandFeedback(
                 gestureState.unlocked &&
                 (gestureState.right.recentlyLost || gestureState.left.recentlyLost));
-            const cv::Vec3f prayerLeftWorld = camera.unprojectToPlaneZ(
-                gestureState.left.palmCenterPx, frame.cols, frame.rows, 0.0F);
-            particleWorld.setPrayerState(gestureState.prayer.active,
-                                         gestureState.prayer.compression,
-                                         prayerLeftWorld, palmTargetWorld);
             for (const gesture::GestureEvent& event : gestureState.events) {
                 if (event.type == gesture::GestureEventType::CircleSwept) {
                     particleWorld.applyCircleVortex(palmTargetWorld, event.circleDirection,

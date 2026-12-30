@@ -44,17 +44,6 @@ const char* toString(InteractionMode mode) {
     }
 }
 
-const char* toString(PrayerBlock block) {
-    switch (block) {
-        case PrayerBlock::MissingHands: return "need both palms";
-        case PrayerBlock::Posture: return "open both palms";
-        case PrayerBlock::Distance: return "bring palms together";
-        case PrayerBlock::Frozen: return "frozen: palms together or fist to resume";
-        case PrayerBlock::Gathering: return "release the fist first";
-        case PrayerBlock::None: default: return "ok";
-    }
-}
-
 const char* toString(CircleBlock block) {
     switch (block) {
         case CircleBlock::MissingHands: return "show one hand";
@@ -63,13 +52,13 @@ const char* toString(CircleBlock block) {
         case CircleBlock::Shape: return "draw a round loop, not a swipe";
         case CircleBlock::Sweep: return "close the loop";
         case CircleBlock::Gathering: return "release the fist first";
-        case CircleBlock::Prayer: return "palms are bridging";
         case CircleBlock::Cooldown: return "just did one, wait a moment";
         case CircleBlock::None: default: return "ok";
     }
 }
 
-const char* toString(GestureEventType type) {    switch (type) {
+const char* toString(GestureEventType type) {
+    switch (type) {
         case GestureEventType::Unlocked: return "Unlocked";
         case GestureEventType::RightGatherStarted: return "RightGatherStarted";
         case GestureEventType::RightReleaseExplode: return "RightReleaseExplode";
@@ -80,8 +69,6 @@ const char* toString(GestureEventType type) {    switch (type) {
         case GestureEventType::LeftPinchEnded: return "LeftPinchEnded";
         case GestureEventType::RightPinchStarted: return "RightPinchStarted";
         case GestureEventType::RightPinchEnded: return "RightPinchEnded";
-        case GestureEventType::PrayerCompressed: return "PrayerCompressed";
-        case GestureEventType::PrayerReleased: return "PrayerReleased";
         case GestureEventType::CircleSwept: return "CircleSwept";
     }
     return "UnknownEvent";

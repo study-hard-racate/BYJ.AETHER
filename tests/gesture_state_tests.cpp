@@ -428,38 +428,218 @@ void testFrozenReleaseIsConsumed() {
     }
     require(froze, "frozen-release test could not freeze scene");
 
-    // The right hand opens while frozen: no release may be emitted, and the two
-    // open palms now thaw the scene instead of leaving it stuck in the freeze.
-    bool thawedByOpenPalms = false;
+    // The action hand opens while the scene is frozen: no release may be emitted
+    // and the freeze must survive. Opening the action hand is not a way out of a
+    // freeze; only the control hand closing to a fist is.
+    bool stayedFrozen = true;
     for (int i = 0; i < 7; ++i) {
         const GestureSnapshot snapshot = engine.update(time, {
             makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
         });
-        thawedByOpenPalms =
-            thawedByOpenPalms || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        stayedFrozen = stayedFrozen && snapshot.mode == InteractionMode::Frozen;
+        require(!hasEvent(snapshot, GestureEventType::LeftUnfreeze),
+                "the action hand opening thawed the frozen scene");
         require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
                     !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
                 "right-hand release was emitted while scene was frozen");
         time += 1.0 / 30.0;
     }
-    require(thawedByOpenPalms, "two open palms did not thaw the frozen scene");
+    require(stayedFrozen, "the scene left the freeze while the control palm stayed open");
 
-    // A left fist now confirms the thaw: the scene stays idle and the release is
-    // still never replayed.
+    // A left fist now resumes time: the scene returns to idle and the release that
+    // was swallowed by the freeze is never replayed.
+    bool sawUnfreeze = false;
     bool stayedIdle = true;
     for (int i = 0; i < 8; ++i) {
         const GestureSnapshot snapshot = engine.update(time, {
             makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
         });
-        stayedIdle = stayedIdle && snapshot.mode == InteractionMode::Idle;
+        sawUnfreeze = sawUnfreeze || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        if (sawUnfreeze) {
+            stayedIdle = stayedIdle && snapshot.mode == InteractionMode::Idle;
+        }
         require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
                     !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
                 "consumed frozen release was emitted after unfreeze");
         time += 1.0 / 30.0;
     }
+    require(sawUnfreeze, "the control fist did not resume a frozen scene");
     require(stayedIdle, "the scene left the idle state after the thaw");
+}
+
+// Pause semantics restored: the control palm freezes even when both palms are
+// open, and opening the second palm never thaws or re-triggers anything.
+void testBothOpenPalmsStillFreeze() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    bool froze = false;
+    for (int i = 0; i < 7; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(froze, "two open palms no longer freeze the scene");
+
+    bool stayedFrozen = true;
+    bool reFroze = false;
+    for (int i = 0; i < 20; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        stayedFrozen = stayedFrozen && snapshot.mode == InteractionMode::Frozen;
+        reFroze = reFroze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        require(!hasEvent(snapshot, GestureEventType::LeftUnfreeze),
+                "two open palms auto-thawed the scene");
+        time += 1.0 / 30.0;
+    }
+    require(stayedFrozen, "continuous open palms dropped the freeze");
+    require(!reFroze, "continuous open palms retriggered the freeze event");
+
+    // Only the control fist resumes.
+    bool unfroze = false;
+    for (int i = 0; i < 8; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        unfroze = unfroze || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        time += 1.0 / 30.0;
+    }
+    require(unfroze, "the control fist did not resume after a two-open-palm freeze");
+}
+
+// Frozen dual pinch: the control hand pinches to orbit the camera while the action
+// hand pinches to grab particles. Both must be reported with the scene frozen.
+void testFrozenDualPinch() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+
+    for (int i = 0; i < 7; ++i) {
+        engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+
+    bool controlPinch = false;
+    bool actionPinch = false;
+    bool stayedFrozen = true;
+    for (int i = 0; i < 8; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kPinch, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kPinch, 740.0F, 360.0F),
+        });
+        controlPinch = controlPinch || hasEvent(snapshot, GestureEventType::LeftPinchStarted);
+        actionPinch = actionPinch || hasEvent(snapshot, GestureEventType::RightPinchStarted);
+        stayedFrozen = stayedFrozen && snapshot.mode == InteractionMode::Frozen;
+        time += 1.0 / 30.0;
+    }
+    require(stayedFrozen, "dual pinch left the frozen state");
+    require(controlPinch, "the control-hand pinch (orbit) was not reported while frozen");
+    require(actionPinch, "the action-hand pinch (local grab) was not reported while frozen");
+
+    // Releasing the pinches keeps the freeze; only the control fist resumes.
+    bool unfroze = false;
+    for (int i = 0; i < 8; ++i) {
+        const GestureSnapshot snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
+        });
+        unfroze = unfroze || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        time += 1.0 / 30.0;
+    }
+    require(unfroze, "the control fist did not resume after the frozen dual pinch");
+}
+
+// Swapping roles must keep the same pause/pinch semantics with mirrored hands.
+void testSwappedFreezeAndPinch() {
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+    require(engine.setRolesSwapped(true) == RoleSwapResult::Applied,
+            "idle engine rejected an explicit role swap");
+    time += 1.0 / 30.0;
+    advanceNeutral(engine, time, 12);
+    GestureSnapshot snapshot = engine.update(time, neutralPair(static_cast<float>(time)));
+    time += 1.0 / 30.0;
+    require(snapshot.unlocked, "role-swapped engine did not unlock before the freeze test");
+
+    // Physical right hand is now the logical control hand.
+    bool froze = false;
+    for (int i = 0; i < 7; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kNeutral, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
+        });
+        froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(froze && snapshot.mode == InteractionMode::Frozen,
+            "the swapped control hand could not freeze the scene");
+
+    bool pinched = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kPinch, 260.0F, 360.0F),
+            makeHand(HandSide::Right, kPinch, 740.0F, 360.0F),
+        });
+        pinched = pinched || hasEvent(snapshot, GestureEventType::RightPinchStarted);
+        time += 1.0 / 30.0;
+    }
+    require(pinched && snapshot.mode == InteractionMode::Frozen,
+            "the swapped action-hand pinch was not reported while frozen");
+}
+
+// Single-hand mode: one open palm freezes, the same hand pinches to look around and
+// grabs locally, then the fist resumes.
+void testOneHandFreezeAndPinch() {
+    GestureEngine solo;
+    solo.setOneHandMode(true);
+    double time = 0.0;
+    GestureSnapshot snapshot;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F)});
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.unlocked, "one-hand mode did not unlock before the freeze test");
+
+    bool froze = false;
+    for (int i = 0; i < 7; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kOpen, 740.0F, 360.0F)});
+        froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+        time += 1.0 / 30.0;
+    }
+    require(froze && snapshot.mode == InteractionMode::Frozen,
+            "the single hand could not freeze the scene");
+
+    bool pinched = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kPinch, 740.0F, 360.0F)});
+        pinched = pinched || hasEvent(snapshot, GestureEventType::RightPinchStarted);
+        time += 1.0 / 30.0;
+    }
+    require(pinched, "the single-hand pinch was not reported while frozen");
+    require(snapshot.mode == InteractionMode::Frozen,
+            "the single-hand pinch left the frozen state");
+
+    bool unfroze = false;
+    for (int i = 0; i < 8; ++i) {
+        snapshot = solo.update(time, {makeHand(HandSide::Right, kFist, 740.0F, 360.0F)});
+        unfroze = unfroze || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        time += 1.0 / 30.0;
+    }
+    require(unfroze && snapshot.mode == InteractionMode::Idle,
+            "the single-hand fist did not resume the scene");
 }
 
 void testUnlockRequiresContinuousVisibleHands() {
@@ -544,120 +724,6 @@ void testExplicitRoleSwapMapsTrackedHands() {
             "the physical left hand did not become the swapped gathering hand");
     require(engine.setRolesSwapped(false) == RoleSwapResult::Busy && engine.rolesSwapped(),
             "active gathering incorrectly accepted a mid-action role swap");
-}
-
-void testPrayerBridge() {
-    // Two open palms facing each other must never be read as the freeze pose,
-    // and the bridge may only engage after the hold threshold.
-    GestureEngine engine;
-    double time = 0.0;
-    unlockEngine(engine, time);
-
-    bool sawFreeze = false;
-    bool sawCompressed = false;
-    int compressedFrame = -1;
-    GestureSnapshot snapshot;
-    for (int i = 0; i < 15; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        sawFreeze = sawFreeze || hasEvent(snapshot, GestureEventType::LeftFreeze);
-        if (hasEvent(snapshot, GestureEventType::PrayerCompressed)) {
-            sawCompressed = true;
-            if (compressedFrame < 0) {
-                compressedFrame = i;
-            }
-        }
-        time += 1.0 / 30.0;
-    }
-    require(!sawFreeze, "two open palms facing each other were misread as a freeze");
-    require(sawCompressed, "prayer bridge never engaged");
-    require(compressedFrame >= 7, "prayer bridge engaged before the hold threshold");
-    require(snapshot.prayer.active && snapshot.prayer.compression > 0.05F,
-            "prayer bridge did not charge while held");
-    require(snapshot.mode == InteractionMode::Idle,
-            "prayer bridge must not borrow the gather or freeze mode");
-
-    bool sawReleased = false;
-    for (int i = 0; i < 8; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 220.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 780.0F, 360.0F),
-        });
-        sawReleased = sawReleased || hasEvent(snapshot, GestureEventType::PrayerReleased);
-        time += 1.0 / 30.0;
-    }
-    require(sawReleased && !snapshot.prayer.active,
-            "separating the palms did not release the bridge");
-
-    // Distance gate: open palms far apart must not engage the bridge.
-    GestureEngine gapEngine;
-    time = 0.0;
-    unlockEngine(gapEngine, time);
-    for (int i = 0; i < 15; ++i) {
-        snapshot = gapEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
-        });
-        require(!hasEvent(snapshot, GestureEventType::PrayerCompressed),
-                "prayer bridge engaged for palms that are far apart");
-        time += 1.0 / 30.0;
-    }
-
-    // Duration gate: a brief close pass must not engage the bridge.
-    GestureEngine brushEngine;
-    time = 0.0;
-    unlockEngine(brushEngine, time);
-    for (int i = 0; i < 5; ++i) {
-        brushEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    bool brushed = false;
-    for (int i = 0; i < 10; ++i) {
-        snapshot = brushEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
-        });
-        brushed = brushed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(!brushed, "a brief close pass triggered the prayer bridge");
-
-    // Exclusivity: a frozen scene keeps priority over the bridge.
-    GestureEngine frozenEngine;
-    time = 0.0;
-    unlockEngine(frozenEngine, time);
-    for (int i = 0; i < 8; ++i) {
-        snapshot = frozenEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
-            makeHand(HandSide::Right, kNeutral, 740.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.mode == InteractionMode::Frozen,
-            "prayer exclusivity test could not freeze the scene");
-    // New priority rule: palms meeting while frozen thaw the scene and bridge
-    // directly, so no fist is needed first.
-    bool compressedAfterThaw = false;
-    bool thawedForBridge = false;
-    for (int i = 0; i < 15; ++i) {
-        snapshot = frozenEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 400.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        thawedForBridge = thawedForBridge || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
-        compressedAfterThaw =
-            compressedAfterThaw || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(thawedForBridge, "palms meeting while frozen did not thaw the scene");
-    require(compressedAfterThaw, "a frozen scene could not turn into the bridge");
-    require(snapshot.mode == InteractionMode::Idle,
-            "the scene stayed frozen after the bridge formed");
 }
 
 void testCircleGesture() {
@@ -816,259 +882,6 @@ void testOneHandMode() {
     }
 }
 
-// Real feedback case: pressing the palms together used to fall below the old
-// 0.30 palm-width floor and never engaged. Touching palms must now work.
-void testPrayerBridgeTouchingPalms() {
-    GestureEngine engine;
-    double time = 0.0;
-    unlockEngine(engine, time);
-
-    bool compressed = false;
-    GestureSnapshot snapshot;
-    for (int i = 0; i < 14; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-        if (i == 3) {
-            require(snapshot.prayer.candidate && snapshot.prayer.block == PrayerBlock::None,
-                    "touching palms were not even a bridge candidate");
-            require(snapshot.prayer.holdProgress > 0.01F && snapshot.prayer.holdProgress < 0.99F,
-                    "bridge hold progress did not advance while the palms were pressed");
-            require(snapshot.prayer.gapPalmWidths < 0.30F,
-                    "the touching-palm test pose is not actually below the old floor");
-        }
-    }
-    require(compressed, "palms pressed together never engaged the bridge");
-    require(snapshot.prayer.active, "the bridge did not stay active while the palms stayed together");
-    require(!hasEvent(snapshot, GestureEventType::LeftFreeze),
-            "touching open palms were misread as a freeze");
-
-    // Fingers squeezed neutral is acceptable too: pressing palms flattens the
-    // finger spread enough that the classifier can drop to Neutral.
-    GestureEngine neutralEngine;
-    time = 0.0;
-    unlockEngine(neutralEngine, time);
-    bool neutralCompressed = false;
-    for (int i = 0; i < 14; ++i) {
-        snapshot = neutralEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 462.0F, 360.0F),
-            makeHand(HandSide::Right, kNeutral, 474.0F, 360.0F),
-        });
-        neutralCompressed =
-            neutralCompressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(neutralCompressed, "palm against neutral palm never engaged the bridge");
-}
-
-void testPrayerBridgeDiagnostics() {
-    GestureEngine engine;
-    double time = 0.0;
-    unlockEngine(engine, time);
-
-    // Palms far apart: distance gate is reported, not silently ignored.
-    GestureSnapshot snapshot;
-    for (int i = 0; i < 6; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 740.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.prayer.block == PrayerBlock::Distance,
-            "far-apart palms did not report the distance gate");
-    require(!snapshot.prayer.candidate, "far-apart palms were treated as a candidate");
-
-    // Open palm against a fist: posture gate.
-    GestureEngine fistEngine;
-    time = 0.0;
-    unlockEngine(fistEngine, time);
-    for (int i = 0; i < 6; ++i) {
-        snapshot = fistEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
-            makeHand(HandSide::Right, kFist, 470.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.prayer.block == PrayerBlock::Posture ||
-                snapshot.prayer.block == PrayerBlock::Gathering,
-            "fist next to an open palm did not report a posture/gather gate");
-    require(!snapshot.prayer.active, "a fist engaged the bridge");
-
-    // Only one hand in frame: after the short-loss grace the hands gate reports.
-    GestureEngine singleEngine;
-    time = 0.0;
-    unlockEngine(singleEngine, time);
-    for (int i = 0; i < 24; ++i) {
-        snapshot = singleEngine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.prayer.block == PrayerBlock::MissingHands,
-            std::string("a single palm did not report the missing-hands gate (block=") +
-                toString(snapshot.prayer.block) +
-                ", gap=" + std::to_string(snapshot.prayer.gapPalmWidths) + ")");
-    require(!snapshot.prayer.active, "a single palm engaged the bridge");
-    require(std::string(toString(PrayerBlock::Distance)) == "bring palms together",
-            "diagnostics label for the distance gate changed unexpectedly");
-}
-
-void testPrayerBridgeShortHandLoss() {
-    // Bridging while one palm is occluded by the other: a short loss must not
-    // cancel the pose, a long loss must release it.
-    GestureEngine engine;
-    double time = 0.0;
-    unlockEngine(engine, time);
-
-    GestureSnapshot snapshot;
-    bool compressed = false;
-    for (int i = 0; i < 5; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.prayer.candidate, "bridge candidate was not formed before the loss");
-
-    // One palm hidden by the other for ~0.13 s: the hold must survive it.
-    for (int i = 0; i < 4; ++i) {
-        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
-        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-        require(snapshot.prayer.block == PrayerBlock::None,
-                "a short occlusion broke the bridge candidacy");
-    }
-
-    for (int i = 0; i < 8; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 458.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 470.0F, 360.0F),
-        });
-        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(compressed, "the bridge did not engage across a short occlusion");
-    require(snapshot.prayer.active, "the bridge dropped right after engaging");
-
-    // Still active through another short loss while holding.
-    for (int i = 0; i < 5; ++i) {
-        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
-        time += 1.0 / 30.0;
-        require(snapshot.prayer.active, "a short occlusion released the active bridge");
-    }
-
-    // Long loss: the palm is really gone, so the charge releases. The window is
-    // the 0.65 s grace doubled to 1.3 s because the palms were in the approach zone.
-    bool released = false;
-    for (int i = 0; i < 45; ++i) {
-        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
-        released = released || hasEvent(snapshot, GestureEventType::PrayerReleased);
-        time += 1.0 / 30.0;
-    }
-    require(released && !snapshot.prayer.active,
-            "a long single-hand loss did not release the bridge");
-}
-
-void testPrayerFreezePriority() {
-    // (a) Opening the palm while the other hand is already close must not freeze:
-    // the bridge has priority inside the approach zone.
-    GestureEngine nearEngine;
-    double time = 0.0;
-    unlockEngine(nearEngine, time);
-    bool frozeWhileApproaching = false;
-    bool bridged = false;
-    GestureSnapshot snapshot;
-    for (int i = 0; i < 12; ++i) {
-        snapshot = nearEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 430.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 620.0F, 360.0F),
-        });
-        frozeWhileApproaching =
-            frozeWhileApproaching || hasEvent(snapshot, GestureEventType::LeftFreeze);
-        time += 1.0 / 30.0;
-    }
-    for (int i = 0; i < 12; ++i) {
-        snapshot = nearEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 448.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 472.0F, 360.0F),
-        });
-        bridged = bridged || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        frozeWhileApproaching =
-            frozeWhileApproaching || hasEvent(snapshot, GestureEventType::LeftFreeze);
-        time += 1.0 / 30.0;
-    }
-    require(!frozeWhileApproaching,
-            "opening a palm while the other hand is close still froze the scene");
-    require(bridged && snapshot.prayer.active,
-            "palms brought together after an open palm did not form the bridge");
-
-    // (b) Already frozen, then the palms meet: thaw automatically and bridge, with
-    // no fist required from the user.
-    GestureEngine thawEngine;
-    time = 0.0;
-    unlockEngine(thawEngine, time);
-    for (int i = 0; i < 10; ++i) {
-        snapshot = thawEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
-            makeHand(HandSide::Right, kNeutral, 760.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.mode == InteractionMode::Frozen,
-            "the lone open palm did not freeze the scene");
-    bool thawed = false;
-    bool thawedBridge = false;
-    for (int i = 0; i < 16; ++i) {
-        snapshot = thawEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 474.0F, 360.0F),
-        });
-        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
-        thawedBridge = thawedBridge || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(thawed, "palms meeting while frozen did not thaw the scene");
-    require(thawedBridge && snapshot.prayer.active,
-            "a frozen scene could not turn into the bridge directly");
-    require(snapshot.mode == InteractionMode::Idle,
-            "the scene stayed frozen after the bridge formed");
-
-    // (c) The original freeze semantics survive: one lone open palm still freezes.
-    GestureEngine loneEngine;
-    time = 0.0;
-    unlockEngine(loneEngine, time);
-    bool loneFroze = false;
-    for (int i = 0; i < 10; ++i) {
-        snapshot = loneEngine.update(time, {makeHand(HandSide::Left, kOpen, 240.0F, 360.0F)});
-        loneFroze = loneFroze || hasEvent(snapshot, GestureEventType::LeftFreeze);
-        time += 1.0 / 30.0;
-    }
-    require(loneFroze && snapshot.mode == InteractionMode::Frozen,
-            "a lone open palm no longer freezes the scene");
-
-    // And an open palm far from a fist stays a freeze, not a bridge.
-    GestureEngine farFistEngine;
-    time = 0.0;
-    unlockEngine(farFistEngine, time);
-    bool farFroze = false;
-    bool farBridged = false;
-    for (int i = 0; i < 12; ++i) {
-        snapshot = farFistEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
-            makeHand(HandSide::Right, kFist, 780.0F, 360.0F),
-        });
-        farFroze = farFroze || hasEvent(snapshot, GestureEventType::LeftFreeze);
-        farBridged = farBridged || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(farFroze && !farBridged,
-            "an open palm with a distant fist changed freeze semantics");
-}
-
 void testCircleGestureRealistic() {
     constexpr float kPi = 3.14159265358979323846F;
     const auto runCircle = [&](GestureEngine& engine, double& time, int frames,
@@ -1158,169 +971,6 @@ void testCircleGestureRealistic() {
     }
 }
 
-void testPrayerOcclusionTolerance() {
-    // (a) An active bridge must survive the other palm being completely hidden
-    // for ~0.6 s, which is what pressing the palms together actually looks like.
-    GestureEngine engine;
-    double time = 0.0;
-    unlockEngine(engine, time);
-    GestureSnapshot snapshot;
-    bool compressed = false;
-    for (int i = 0; i < 12; ++i) {
-        snapshot = engine.update(time, {
-            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 474.0F, 360.0F),
-        });
-        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(compressed && snapshot.prayer.active, "the bridge did not engage before the occlusion");
-
-    for (int i = 0; i < 18; ++i) {
-        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
-        time += 1.0 / 30.0;
-        require(snapshot.prayer.active,
-                "a 0.6 s occlusion of the second palm dropped the bridge");
-    }
-    for (int i = 0; i < 40; ++i) {
-        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
-        time += 1.0 / 30.0;
-    }
-    require(!snapshot.prayer.active,
-            "a permanently lost palm never released the bridge");
-
-    // (b) Frozen, approached once, then the second palm is occluded while the
-    // remaining one holds the touching pose: thaw and bridge anyway.
-    GestureEngine thawEngine;
-    time = 0.0;
-    unlockEngine(thawEngine, time);
-    for (int i = 0; i < 10; ++i) {
-        snapshot = thawEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
-            makeHand(HandSide::Right, kNeutral, 760.0F, 360.0F),
-        });
-        time += 1.0 / 30.0;
-    }
-    require(snapshot.mode == InteractionMode::Frozen, "the scene did not freeze first");
-
-    // Approach zone entry (gap ~1.2 palms): two open palms thaw the freeze right
-    // away now, and the pose stays a prayer candidate until the palms close.
-    bool thawed = false;
-    for (int i = 0; i < 6; ++i) {
-        snapshot = thawEngine.update(time, {
-            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
-            makeHand(HandSide::Right, kOpen, 560.0F, 360.0F),
-        });
-        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
-        time += 1.0 / 30.0;
-    }
-    require(thawed, "two open palms in the approach zone did not thaw the scene");
-    require(snapshot.prayer.block == PrayerBlock::Distance ||
-                snapshot.prayer.block == PrayerBlock::None,
-            "the approach zone was not recognised before the occlusion");
-
-    // Second palm disappears while the first keeps the touching pose.
-    bool bridgedWhileHidden = false;
-    for (int i = 0; i < 30; ++i) {
-        snapshot = thawEngine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
-        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
-        bridgedWhileHidden =
-            bridgedWhileHidden || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-        time += 1.0 / 30.0;
-    }
-    require(bridgedWhileHidden, "an occluded prayer pose did not form the bridge");
-}
-
-void testPrayerBeatsFreezeAtAnyDistance() {
-    // Two open palms are a prayer intent regardless of the gap: the freeze must
-    // never fire while both palms are open, even at 2.5+ palm widths (the field
-    // report froze the scene before the user could reach the approach zone).
-    {
-        GestureEngine engine;
-        double time = 0.0;
-        unlockEngine(engine, time);
-        bool froze = false;
-        GestureSnapshot snapshot;
-        for (int i = 0; i < 18; ++i) {
-            snapshot = engine.update(time, {
-                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
-                makeHand(HandSide::Right, kOpen, 1040.0F, 360.0F),
-            });
-            froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
-            time += 1.0 / 30.0;
-        }
-        require(!froze && snapshot.mode == InteractionMode::Idle,
-                "two open palms far apart still froze the scene");
-        require(snapshot.prayer.block == PrayerBlock::Distance,
-                "a wide open-palm pose is not reported as a prayer candidate");
-        require(!snapshot.prayer.active, "a wide open-palm pose formed the bridge");
-    }
-
-    // The same pose, hands together, still builds the bridge.
-    {
-        GestureEngine engine;
-        double time = 0.0;
-        unlockEngine(engine, time);
-        bool compressed = false;
-        GestureSnapshot snapshot;
-        for (int i = 0; i < 12; ++i) {
-            snapshot = engine.update(time, {
-                makeHand(HandSide::Left, kOpen, 452.0F, 360.0F),
-                makeHand(HandSide::Right, kOpen, 476.0F, 360.0F),
-            });
-            compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
-            time += 1.0 / 30.0;
-        }
-        require(compressed && snapshot.prayer.active,
-                "two open palms close together did not build the bridge");
-    }
-
-    // One open palm with a fist on the other side keeps the freeze semantics.
-    {
-        GestureEngine engine;
-        double time = 0.0;
-        unlockEngine(engine, time);
-        bool froze = false;
-        GestureSnapshot snapshot;
-        for (int i = 0; i < 12; ++i) {
-            snapshot = engine.update(time, {
-                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
-                makeHand(HandSide::Right, kFist, 900.0F, 360.0F),
-            });
-            froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
-            time += 1.0 / 30.0;
-        }
-        require(froze && snapshot.mode == InteractionMode::Frozen,
-                "an open palm with a distant fist no longer freezes");
-    }
-
-    // A frozen scene thaws as soon as the second open palm appears, even far away.
-    {
-        GestureEngine engine;
-        double time = 0.0;
-        unlockEngine(engine, time);
-        GestureSnapshot snapshot;
-        for (int i = 0; i < 12; ++i) {
-            snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 250.0F, 360.0F)});
-            time += 1.0 / 30.0;
-        }
-        require(snapshot.mode == InteractionMode::Frozen, "the scene did not freeze first");
-        bool thawed = false;
-        for (int i = 0; i < 10; ++i) {
-            snapshot = engine.update(time, {
-                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
-                makeHand(HandSide::Right, kOpen, 1040.0F, 360.0F),
-            });
-            thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
-            time += 1.0 / 30.0;
-        }
-        require(thawed && snapshot.mode == InteractionMode::Idle,
-                "a second open palm did not thaw the frozen scene");
-        require(snapshot.prayer.block != PrayerBlock::Frozen,
-                "a thawed wide prayer pose still reports the frozen gate");
-    }
-}
-
 }  // namespace
 
 int main() {
@@ -1332,25 +982,21 @@ int main() {
         testLossHoldAndIdentity();
         testReleaseSurvivesUnknownGap();
         testFrozenReleaseIsConsumed();
+        testBothOpenPalmsStillFreeze();
+        testFrozenDualPinch();
+        testSwappedFreezeAndPinch();
+        testOneHandFreezeAndPinch();
         testUnlockRequiresContinuousVisibleHands();
         testExplicitRoleSwapMapsTrackedHands();
-        testPrayerBridge();
-        testPrayerBridgeTouchingPalms();
-        testPrayerBridgeDiagnostics();
-        testPrayerBridgeShortHandLoss();
         testCircleGesture();
-        testPrayerFreezePriority();
-        testPrayerOcclusionTolerance();
-        testPrayerBeatsFreezeAtAnyDistance();
         testCircleGestureRealistic();
         testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
-                     "the prayer bridge gates, touching-palm engagement, bridge diagnostics, "
-                     "short single-hand loss tolerance, freeze/bridge priority, occlusion "
-                     "tolerance during the prayer pose, two-open-palm priority over the "
-                     "freeze at any distance, "
+                     "two-open-palm freeze without auto-thaw, frozen dual pinch "
+                     "(orbit + local grab), role-swapped freeze/pinch, single-hand "
+                     "freeze/pinch, "
                      "the circle gesture false-trigger cases, realistic irregular/slow/noisy "
                      "loops and one-hand mode.\n";
         return 0;

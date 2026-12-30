@@ -34,10 +34,6 @@ public:
     bool frozen() const { return frozen_; }
     // Drives the particle-side "the light lets go" hint; no UI element is added.
     void setHandFeedback(bool handLost);
-    // Two-palm bridge: particles charge between the palms, compress along the
-    // palm axis while held, and burst apart on separation.
-    void setPrayerState(bool active, float compression, const cv::Vec3f& leftAnchor,
-                        const cv::Vec3f& rightAnchor);
     // Circle gesture: twists ambient stars into a decaying vortex ring.
     void applyCircleVortex(const cv::Vec3f& center, int direction, float strength);
 
@@ -103,12 +99,6 @@ private:
     bool handLost_ = false;
     float freezeTone_ = 0.0F;
     float handFade_ = 0.0F;
-    bool prayerActive_ = false;
-    float prayerCompression_ = 0.0F;
-    cv::Vec3f prayerAxis_{1.0F, 0.0F, 0.0F};
-    // Distance between the two palms while bridging: the light band is stretched to
-    // reach them instead of sitting as a small orb in the middle.
-    float prayerSpan_ = 1.10F;
     CircleVortex vortex_;
     // Full-screen flash envelope fired by the circle gesture (0..1, decays fast).
     float circleFlash_ = 0.0F;
