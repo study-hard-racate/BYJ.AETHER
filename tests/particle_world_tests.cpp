@@ -312,6 +312,11 @@ void testPrayerBridgeCompression() {
             "prayer bridge did not compress across the palm axis");
     require(alongAfter > acrossAfter,
             "prayer bridge did not stretch along the palm axis");
+    // Stronger bridge: a tight bright band plus a bloom pulse the renderers read.
+    require(acrossAfter < acrossBefore * 0.70F,
+            "prayer bridge band is not tight enough to read on a black sky");
+    require(world.stats().prayerGlow >= 0.55F,
+            "prayer bridge does not feed the bloom pulse");
 
     world.setPrayerState(false, 0.0F, leftAnchor, rightAnchor);
     require(world.ball().phase == BallPhase::Inactive,
@@ -354,10 +359,44 @@ void testCircleVortexField() {
     require(movedInBand > 40, "circle vortex did not twist the ambient ring");
     require(movedOutside == 0, "circle vortex reached stars outside its ring band");
 
-    for (int i = 0; i < 70; ++i) {
+    // The ring must stay visible for at least 1.5 s (the user reported the old
+    // 0.95 s effect as "invisible"), and it decays after that.
+    for (int i = 0; i < 90; ++i) {
+        twisted.stepFixed();
+    }
+    require(twisted.stats().vortexActive, "circle vortex faded before 1.5 s");
+    for (int i = 0; i < 20; ++i) {
         twisted.stepFixed();
     }
     require(!twisted.stats().vortexActive, "circle vortex never expired");
+
+    // Ring particles are pulled onto one radius, so the swirl reads as a ring.
+    ParticleWorld suction(1500, 21U);
+    for (int i = 0; i < 30; ++i) {
+        suction.stepFixed();
+    }
+    const auto meanBandRadius = [&](const ParticleWorld& target) {
+        double sum = 0.0;
+        int count = 0;
+        for (int i = 0; i < 1000; ++i) {
+            const Particle& item = target.particles()[static_cast<std::size_t>(i)];
+            const float planar = std::sqrt(item.position[0] * item.position[0] +
+                                           item.position[1] * item.position[1]);
+            if (planar > 0.20F && planar < 0.70F) {
+                sum += std::abs(planar - 0.78F);
+                ++count;
+            }
+        }
+        return count > 0 ? static_cast<float>(sum / count) : 0.0F;
+    };
+    const float spreadBefore = meanBandRadius(suction);
+    suction.applyCircleVortex({0.0F, 0.0F, 0.0F}, 1, 1.0F);
+    for (int i = 0; i < 30; ++i) {
+        suction.stepFixed();
+    }
+    const float spreadAfter = meanBandRadius(suction);
+    require(spreadAfter < spreadBefore,
+            "circle vortex does not pull the inner stars onto the ring radius");
 }
 
 void testCameraRoundTrip() {    Camera3D camera;

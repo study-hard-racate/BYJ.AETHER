@@ -72,6 +72,7 @@ void GestureEngine::clearSessionStateKeepTrackers() {
     prayerCompression_ = 0.0F;
     prayerGapRecent_ = -1.0F;
     prayerGapSampleSec_ = -1.0;
+    prayerApproachUntilSec_ = -1.0;
     for (SideTracker* tracker : {&left_, &right_}) {
         tracker->pendingPosture = HandPosture::Unknown;
         tracker->confirmedPosture = HandPosture::Unknown;
@@ -254,6 +255,11 @@ GestureEngine::Transition GestureEngine::updateObserved(
         transition.firstCandidateTimeSec = tracker.pendingSinceSec;
         tracker.confirmedPosture = tracker.pendingPosture;
         tracker.confirmedSinceSec = timestampSec;
+    }
+    // Remembered for the occlusion grace window: the last stable posture before a
+    // palm disappears behind the other one still counts as "open" for the bridge.
+    if (tracker.confirmedPosture != HandPosture::Unknown) {
+        tracker.gracePosture = tracker.confirmedPosture;
     }
 
     tracker.motionHistory.push_back({timestampSec, tracker.smoothedCenterPx,
@@ -645,6 +651,13 @@ GestureSnapshot GestureEngine::update(double timestampSec,
                                      actionSide.smoothedCenterPx) / prayerAverageWidth;
 
     const bool soloAliased = soloMode;
+    // Once the two palms have been inside the approach zone, an occluded palm is
+    // tolerated twice as long: pressing the palms together reliably hides one
+    // hand behind the other, and the user should not have to re-show it.
+    const double prayerGrace =
+        prayerApproachUntilSec_ >= timestampSec
+            ? config_.prayerHandGraceSec * 2.0
+            : config_.prayerHandGraceSec;
     bool controlHeld = false;
     bool actionHeld = false;
     const auto sideUsable = [&](const SideTracker& tracker, bool& held) {
@@ -652,15 +665,15 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         if (tracker.observed) {
             return true;
         }
-        if (!tracker.active || tracker.lastSeenSec < 0.0) {
+        if (tracker.lastSeenSec < 0.0) {
             return false;
         }
-        held = timestampSec - tracker.lastSeenSec <= config_.prayerHandGraceSec;
+        held = timestampSec - tracker.lastSeenSec <= prayerGrace;
         return held;
     };
     const auto sidePostureOk = [](const SideTracker& tracker) {
         const HandPosture posture =
-            tracker.observed ? tracker.rawPosture : tracker.confirmedPosture;
+            tracker.observed ? tracker.rawPosture : tracker.gracePosture;
         return posture == HandPosture::Open || posture == HandPosture::Neutral;
     };
     const bool controlUsable = sideUsable(controlSide, controlHeld);
@@ -668,9 +681,15 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     const bool prayerHands = controlUsable && actionUsable && !soloAliased;
     const bool prayerPosture = prayerHands && sidePostureOk(controlSide) &&
                                sidePostureOk(actionSide);
+    // An occluded palm only knows its last centre, so allow a wider band while a
+    // side is held: the user is pressing the palms together and cannot show both.
+    const float prayerDistanceLimit =
+        (controlHeld || actionHeld)
+            ? static_cast<float>(config_.prayerMaxGapPalmWidths * 1.50)
+            : static_cast<float>(config_.prayerMaxGapPalmWidths);
     const bool prayerDistance =
         prayerGap >= static_cast<float>(config_.prayerMinGapPalmWidths) &&
-        prayerGap <= static_cast<float>(config_.prayerMaxGapPalmWidths);
+        prayerGap <= prayerDistanceLimit;
     // Suppresses the freeze rule whenever the two palms are simply together.
     const bool prayerNear = prayerPosture && prayerDistance;
 
@@ -684,9 +703,16 @@ GestureSnapshot GestureEngine::update(double timestampSec,
     }
     const bool prayerClosing =
         prayerGapRecent_ > 0.0F && (prayerGapRecent_ - prayerGap) >= 0.45F;
+    // The approach zone is a two-hand event: a lone palm drifting toward where the
+    // other hand used to be must not count, otherwise it would suppress the freeze
+    // rule with only one hand on screen.
+    const bool prayerBothVisible = controlSide.observed && actionSide.observed;
     const bool prayerApproach =
-        prayerPosture &&
+        prayerBothVisible && prayerPosture &&
         (prayerGap <= static_cast<float>(config_.prayerApproachGapPalmWidths) || prayerClosing);
+    if (prayerApproach) {
+        prayerApproachUntilSec_ = timestampSec + 1.20;
+    }
 
     PrayerBlock prayerBlock = PrayerBlock::None;
     if (soloAliased) {

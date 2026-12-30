@@ -207,9 +207,12 @@ void ParticleWorld::applyCircleVortex(const cv::Vec3f& center, int direction, fl
     vortex_.active = true;
     vortex_.center = center;
     vortex_.ageSec = 0.0F;
-    vortex_.lifetimeSec = 0.95F;
+    vortex_.lifetimeSec = 1.60F;
     vortex_.direction = direction >= 0 ? 1 : -1;
-    vortex_.rateRadPerSec = std::clamp(2.6F * clampedStrength, 1.1F, 5.4F);
+    vortex_.rateRadPerSec = std::clamp(3.4F * clampedStrength, 1.4F, 6.2F);
+    // Trigger flash: the expanding ring is the "something happened" cue, and it
+    // feeds the bloom pulse for free.
+    spawnShockwave(center, std::clamp(0.85F * clampedStrength, 0.5F, 1.20F));
 }
 
 void ParticleWorld::setPrayerState(bool active, float compression,
@@ -219,6 +222,7 @@ void ParticleWorld::setPrayerState(bool active, float compression,
     const cv::Vec3f midpoint = (leftAnchor + rightAnchor) * 0.5F;
     if (active && !prayerActive_) {
         prayerAxis_ = normalizedOr(rightAnchor - leftAnchor, {1.0F, 0.0F, 0.0F});
+        prayerSpan_ = std::max(0.35F, length(rightAnchor - leftAnchor));
         prayerCompression_ = clampedCompression;
         prayerActive_ = !frozen_;
         if (prayerActive_) {
@@ -244,6 +248,7 @@ void ParticleWorld::setPrayerState(bool active, float compression,
         return;
     }
     prayerCompression_ = clampedCompression;
+    prayerSpan_ = std::max(0.35F, length(rightAnchor - leftAnchor));
     if (ball_.phase == BallPhase::Gathering) {
         ball_.center = midpoint;
     }
@@ -457,11 +462,15 @@ void ParticleWorld::updateGathering(float dt) {
             radius * cosElevation * std::sin(particle.orbitAngle) + curl * 0.55F,
         };
         if (prayerActive_) {
-            // Stretch along the palm axis and squeeze across it, so the charge
-            // reads as a light bridge between two palms instead of a round orb.
+            // Stretch along the palm axis until the band reaches both palms and
+            // squeeze across it, so the charge reads as one bright light bar with a
+            // hot core instead of an orb that is easy to miss.
             const float along = offset.dot(prayerAxis_);
-            const float stretch = 1.0F + 0.95F * (1.0F - prayerCompression_);
-            const float squeeze = 0.52F + 0.48F * (1.0F - prayerCompression_);
+            const float nominalHalf = std::max(0.05F, 0.42F * orbSizeScale_);
+            const float stretch =
+                std::clamp(0.62F * prayerSpan_ / nominalHalf, 1.0F, 3.00F) *
+                (1.0F - 0.15F * prayerCompression_);
+            const float squeeze = 0.30F + 0.22F * (1.0F - prayerCompression_);
             offset = prayerAxis_ * (along * stretch) +
                      (offset - prayerAxis_ * along) * squeeze;
         }
@@ -491,8 +500,13 @@ void ParticleWorld::updateGathering(float dt) {
             particle.brightness = std::min(1.0F, particle.brightness * 1.22F);
         }
         if (prayerActive_) {
-            particle.brightness =
-                std::min(1.0F, particle.brightness * (1.0F + 0.35F * prayerCompression_));
+            // The band has to be obvious on a black sky: charge whiteness climbs
+            // fast and the core burns brighter than the rest of the band.
+            float boost = 1.0F + 1.05F * prayerCompression_;
+            if (particle.visualRole == ParticleVisualRole::EnergyCore) {
+                boost *= 1.55F;
+            }
+            particle.brightness = std::min(1.0F, particle.brightness * boost);
         }
         particle.sizeWorld = (0.0060F + 0.0075F * particle.orbitRadius / 0.35F) *
                              roleSize * std::sqrt(orbSizeScale_);
@@ -631,6 +645,14 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
             const float sine = std::sin(angle);
             particle.position[0] = vortex_.center[0] + delta[0] * cosine - delta[1] * sine;
             particle.position[1] = vortex_.center[1] + delta[0] * sine + delta[1] * cosine;
+            // Pull the band particles onto one radius so the swirl reads as a
+            // drawn ring instead of a loose cloud.
+            if (planar > 1.0e-4F) {
+                const float pull =
+                    (0.78F - planar) * std::clamp(2.2F * vortexRemaining * dt, 0.0F, 0.40F);
+                particle.position[0] += delta[0] / planar * pull;
+                particle.position[1] += delta[1] / planar * pull;
+            }
         }
     }
     const float twinkle = 0.72F + 0.28F * std::sin(
@@ -638,8 +660,9 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
                                             particle.twinklePhase);
     particle.brightness = particle.baseBrightness * (0.62F + 0.38F * twinkle);
     if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
-        // The ring reads through the particles themselves, not a UI overlay.
-        particle.brightness *= 1.0F + 0.35F * vortexBand * vortexRemaining;
+        // The ring reads through the particles themselves: a hard brightness bump
+        // plus bloom, so the star ring is unmistakable on a black sky.
+        particle.brightness *= 1.0F + 1.15F * vortexBand * vortexRemaining;
     }
 }
 
@@ -850,6 +873,7 @@ ParticleWorldStats ParticleWorld::stats() const {
     result.handFade = std::clamp(handFade_, 0.0F, 1.0F);
     result.frozen = frozen_;
     result.vortexActive = vortex_.active;
+    result.prayerGlow = prayerActive_ ? (0.55F + 0.45F * prayerCompression_) : 0.0F;
     result.sceneTimeSec = sceneTime_;
     return result;
 }

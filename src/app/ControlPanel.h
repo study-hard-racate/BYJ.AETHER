@@ -71,6 +71,7 @@ private:
     std::array<int, 3> rejected_{0, 0, 0};
 
     QCheckBox* occlusionCheck_ = nullptr;
+    QCheckBox* pureBlackCheck_ = nullptr;
     QCheckBox* videoEnhancementCheck_ = nullptr;
     QCheckBox* immersiveCheck_ = nullptr;
     QComboBox* rendererBackendCombo_ = nullptr;

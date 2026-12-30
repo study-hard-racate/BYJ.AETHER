@@ -896,12 +896,14 @@ void testPrayerBridgeDiagnostics() {
     GestureEngine singleEngine;
     time = 0.0;
     unlockEngine(singleEngine, time);
-    for (int i = 0; i < 14; ++i) {
+    for (int i = 0; i < 24; ++i) {
         snapshot = singleEngine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
         time += 1.0 / 30.0;
     }
     require(snapshot.prayer.block == PrayerBlock::MissingHands,
-            "a single palm did not report the missing-hands gate");
+            std::string("a single palm did not report the missing-hands gate (block=") +
+                toString(snapshot.prayer.block) +
+                ", gap=" + std::to_string(snapshot.prayer.gapPalmWidths) + ")");
     require(!snapshot.prayer.active, "a single palm engaged the bridge");
     require(std::string(toString(PrayerBlock::Distance)) == "bring palms together",
             "diagnostics label for the distance gate changed unexpectedly");
@@ -953,9 +955,10 @@ void testPrayerBridgeShortHandLoss() {
         require(snapshot.prayer.active, "a short occlusion released the active bridge");
     }
 
-    // Long loss: the palm is really gone, so the charge releases.
+    // Long loss: the palm is really gone, so the charge releases. The window is
+    // the 0.65 s grace doubled to 1.3 s because the palms were in the approach zone.
     bool released = false;
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 45; ++i) {
         snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 458.0F, 360.0F)});
         released = released || hasEvent(snapshot, GestureEventType::PrayerReleased);
         time += 1.0 / 30.0;
@@ -1149,6 +1152,77 @@ void testCircleGestureRealistic() {
     }
 }
 
+void testPrayerOcclusionTolerance() {
+    // (a) An active bridge must survive the other palm being completely hidden
+    // for ~0.6 s, which is what pressing the palms together actually looks like.
+    GestureEngine engine;
+    double time = 0.0;
+    unlockEngine(engine, time);
+    GestureSnapshot snapshot;
+    bool compressed = false;
+    for (int i = 0; i < 12; ++i) {
+        snapshot = engine.update(time, {
+            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 474.0F, 360.0F),
+        });
+        compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(compressed && snapshot.prayer.active, "the bridge did not engage before the occlusion");
+
+    for (int i = 0; i < 18; ++i) {
+        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
+        time += 1.0 / 30.0;
+        require(snapshot.prayer.active,
+                "a 0.6 s occlusion of the second palm dropped the bridge");
+    }
+    for (int i = 0; i < 40; ++i) {
+        snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
+        time += 1.0 / 30.0;
+    }
+    require(!snapshot.prayer.active,
+            "a permanently lost palm never released the bridge");
+
+    // (b) Frozen, approached once, then the second palm is occluded while the
+    // remaining one holds the touching pose: thaw and bridge anyway.
+    GestureEngine thawEngine;
+    time = 0.0;
+    unlockEngine(thawEngine, time);
+    for (int i = 0; i < 10; ++i) {
+        snapshot = thawEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 240.0F, 360.0F),
+            makeHand(HandSide::Right, kNeutral, 760.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.mode == InteractionMode::Frozen, "the scene did not freeze first");
+
+    // Approach zone entry (gap ~1.2 palms), still frozen.
+    for (int i = 0; i < 6; ++i) {
+        snapshot = thawEngine.update(time, {
+            makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
+            makeHand(HandSide::Right, kOpen, 560.0F, 360.0F),
+        });
+        time += 1.0 / 30.0;
+    }
+    require(snapshot.prayer.block == PrayerBlock::Distance ||
+                snapshot.prayer.approach,
+            "the approach zone was not recognised before the occlusion");
+
+    // Second palm disappears while the first keeps the touching pose.
+    bool thawed = false;
+    bool bridgedWhileHidden = false;
+    for (int i = 0; i < 30; ++i) {
+        snapshot = thawEngine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
+        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        bridgedWhileHidden =
+            bridgedWhileHidden || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+        time += 1.0 / 30.0;
+    }
+    require(thawed, "an occluded prayer pose could not thaw the frozen scene");
+    require(bridgedWhileHidden, "an occluded prayer pose did not form the bridge");
+}
+
 }  // namespace
 
 int main() {
@@ -1168,13 +1242,15 @@ int main() {
         testPrayerBridgeShortHandLoss();
         testCircleGesture();
         testPrayerFreezePriority();
+        testPrayerOcclusionTolerance();
         testCircleGestureRealistic();
         testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
                      "continuous unlock, explicit role mapping, trajectory release, "
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
                      "the prayer bridge gates, touching-palm engagement, bridge diagnostics, "
-                     "short single-hand loss tolerance, freeze/bridge priority, "
+                     "short single-hand loss tolerance, freeze/bridge priority, occlusion "
+                     "tolerance during the prayer pose, "
                      "the circle gesture false-trigger cases, realistic irregular/slow/noisy "
                      "loops and one-hand mode.\n";
         return 0;

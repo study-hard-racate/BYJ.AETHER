@@ -49,7 +49,7 @@ const char* toString(PrayerBlock block) {
         case PrayerBlock::MissingHands: return "need both palms";
         case PrayerBlock::Posture: return "open both palms";
         case PrayerBlock::Distance: return "bring palms together";
-        case PrayerBlock::Frozen: return "frozen: fist to resume first";
+        case PrayerBlock::Frozen: return "frozen: palms together or fist to resume";
         case PrayerBlock::Gathering: return "release the fist first";
         case PrayerBlock::None: default: return "ok";
     }

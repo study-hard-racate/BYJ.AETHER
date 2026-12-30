@@ -156,7 +156,7 @@ struct GestureConfig {
     // Wider zone in which the two palms are considered "coming together", so the
     // bridge wins over the freeze rule before the gaps close fully.
     double prayerApproachGapPalmWidths = 2.40;
-    double prayerHandGraceSec = 0.30;
+    double prayerHandGraceSec = 0.65;
     double prayerCompressionSec = 0.55;
 
     // Circle gesture: a real fingertip loop takes 0.6-1.2 s, so the window has to

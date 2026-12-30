@@ -92,6 +92,10 @@ particles::VisualTuning readVisualTuning() {
         8.0F, 24.0F);
     tuning.occlusionEnabled =
         settings.value(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled).toBool();
+    // Missing keys keep the new pure-black default, so upgrades land on the star sky.
+    tuning.pureBlackBackground =
+        settings.value(QStringLiteral("pureBlackBackground"), tuning.pureBlackBackground)
+            .toBool();
     settings.endGroup();
     tuning.videoEnhancementEnabled = settings.value(
         QStringLiteral("video/enhancementEnabled"), tuning.videoEnhancementEnabled).toBool();
@@ -498,6 +502,7 @@ void MainWindow::saveVisualTuning(const particles::VisualTuning& tuning) {
     settings.setValue(QStringLiteral("impactStrength"), tuning.impactStrength);
     settings.setValue(QStringLiteral("nearBokehRadiusPx"), tuning.nearBokehRadiusPx);
     settings.setValue(QStringLiteral("occlusionEnabled"), tuning.occlusionEnabled);
+    settings.setValue(QStringLiteral("pureBlackBackground"), tuning.pureBlackBackground);
     settings.endGroup();
     settings.setValue(QStringLiteral("video/enhancementEnabled"),
                       tuning.videoEnhancementEnabled);

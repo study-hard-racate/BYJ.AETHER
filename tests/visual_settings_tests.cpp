@@ -106,8 +106,35 @@ int main(int argc, char** argv) {
         require(aether::app::MainWindow::loadOneHandMode() == false,
                 "one-hand mode preference did not reset");
 
+        // Pure black star sky: on by default, persists in both directions, and a
+        // preset switch must never flip the backdrop.
+        {
+            QSettings pristine(QSettings::IniFormat, QSettings::UserScope,
+                               QStringLiteral("AETHER"), QStringLiteral("AETHER"));
+            pristine.remove(QStringLiteral("visual/pureBlackBackground"));
+            pristine.sync();
+        }
+        require(defaults.pureBlackBackground,
+                "the pure black star sky must be the shipped default");
+        require(aether::app::MainWindow::loadVisualTuning().pureBlackBackground,
+                "a config without the key must fall back to the pure black sky");
+        auto cameraBackdrop = aether::app::MainWindow::loadVisualTuning();
+        cameraBackdrop.pureBlackBackground = false;
+        aether::app::MainWindow::saveVisualTuning(cameraBackdrop);
+        require(!aether::app::MainWindow::loadVisualTuning().pureBlackBackground,
+                "turning the camera backdrop back on did not persist");
+        cameraBackdrop.pureBlackBackground = true;
+        aether::app::MainWindow::saveVisualTuning(cameraBackdrop);
+        require(aether::app::MainWindow::loadVisualTuning().pureBlackBackground,
+                "turning the pure black sky back on did not persist");
+        auto presetTuning = aether::particles::applyVisualPreset(
+            aether::particles::VisualPreset::Minimal, cameraBackdrop);
+        require(presetTuning.pureBlackBackground,
+                "a visual preset silently switched the backdrop away from pure black");
+
         std::cout << "Visual settings tests passed: advanced save/reload, legacy defaults, "
-                     "NaN fallback, range clamping, preset persistence and one-hand mode.\n";
+                     "NaN fallback, range clamping, preset persistence, one-hand mode and "
+                     "the pure black star sky default/switch.\n";
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "Visual settings test failed: " << exception.what() << '\n';

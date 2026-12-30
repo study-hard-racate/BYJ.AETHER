@@ -163,6 +163,12 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
     occlusionCheck_->setToolTip(QStringLiteral("关闭后所有粒子都会显示在人物前方"));
     visualLayout->addWidget(occlusionCheck_);
 
+    pureBlackCheck_ = new QCheckBox(QStringLiteral("纯黑星空 · 隐藏摄像头画面"), visualCard);
+    pureBlackCheck_->setToolTip(QStringLiteral(
+        "开启后画面只有纯黑底与星空粒子，不显示人物和房间；关掉可切回摄像头画面。"
+        "纯黑模式下按 D 才显示骨架与诊断行。"));
+    visualLayout->addWidget(pureBlackCheck_);
+
     auto* presetRow = new QHBoxLayout();
     presetRow->setContentsMargins(0, 0, 0, 0);
     auto* presetLabel = new QLabel(QStringLiteral("画面预设"), visualCard);
@@ -423,6 +429,11 @@ ControlPanel::ControlPanel(QWidget* parent) : QWidget(parent) {
         tuning_.occlusionEnabled = checked;
         emit visualTuningChanged(tuning_);
     });
+    connect(pureBlackCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (updating_) return;
+        tuning_.pureBlackBackground = checked;
+        emit visualTuningChanged(tuning_);
+    });
     connect(videoEnhancementCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         if (updating_) return;
         tuning_.videoEnhancementEnabled = checked;
@@ -545,6 +556,9 @@ void ControlPanel::setVisualTuning(const particles::VisualTuning& tuning) {
     impactSlider_->setValue(static_cast<int>(std::lround(tuning_.impactStrength * 100.0F)));
     nearBokehSlider_->setValue(static_cast<int>(std::lround(tuning_.nearBokehRadiusPx)));
     occlusionCheck_->setChecked(tuning_.occlusionEnabled);
+    if (pureBlackCheck_ != nullptr) {
+        pureBlackCheck_->setChecked(tuning_.pureBlackBackground);
+    }
     videoEnhancementCheck_->setChecked(tuning_.videoEnhancementEnabled);
     immersiveCheck_->setChecked(tuning_.immersivePresentation);
     rendererBackendCombo_->setCurrentIndex(std::max(

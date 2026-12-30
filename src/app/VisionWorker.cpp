@@ -1099,8 +1099,9 @@ void VisionWorker::run() {
             perfSegmentationMs += frameSegmentationMs;
             activeStageCode_.store(10, std::memory_order_relaxed);
             failureStage = QStringLiteral("camera display grade");
+            const bool pureBlackBackground = currentTuning.pureBlackBackground;
             particles::D3D11Renderer::VideoGrade gpuVideoGrade;
-            if (currentTuning.videoEnhancementEnabled) {
+            if (currentTuning.videoEnhancementEnabled && !pureBlackBackground) {
                 if (gpuReady && activeRendererBackend == 1) {
                     const vision::VideoEnhancer::GradeParameters grade =
                         videoEnhancer.analyzeForGpu(
@@ -1120,10 +1121,18 @@ void VisionWorker::run() {
                 }
             }
             failureStage = QStringLiteral("particle render");
+            // Pure black sky: the renderer receives a black display frame and no
+            // person mask, so the result is stars only. Detection already used the
+            // real frame, and diagnostics still draw onto the black frame after.
+            cv::Mat displayMask = personMask;
+            if (pureBlackBackground) {
+                frame.setTo(cv::Scalar::all(0));
+                displayMask = cv::Mat();
+            }
             const auto renderStart = Clock::now();
             bool rendered = false;
             if (gpuReady && activeRendererBackend == 1) {
-                rendered = gpuRenderer.render(frame, particleWorld, currentTuning, personMask,
+                rendered = gpuRenderer.render(frame, particleWorld, currentTuning, displayMask,
                                               gpuVideoGrade);
                 if (!rendered) {
                     gpuRenderer.shutdown();
@@ -1141,7 +1150,7 @@ void VisionWorker::run() {
                 }
             }
             if (!rendered) {
-                particleRenderer.render(frame, particleWorld, currentTuning, personMask);
+                particleRenderer.render(frame, particleWorld, currentTuning, displayMask);
             }
             frameRenderMs = std::chrono::duration<double, std::milli>(
                                 Clock::now() - renderStart)

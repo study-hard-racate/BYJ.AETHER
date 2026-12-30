@@ -104,6 +104,9 @@ private:
     bool prayerActive_ = false;
     float prayerCompression_ = 0.0F;
     cv::Vec3f prayerAxis_{1.0F, 0.0F, 0.0F};
+    // Distance between the two palms while bridging: the light band is stretched to
+    // reach them instead of sitting as a small orb in the middle.
+    float prayerSpan_ = 1.10F;
     CircleVortex vortex_;
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};

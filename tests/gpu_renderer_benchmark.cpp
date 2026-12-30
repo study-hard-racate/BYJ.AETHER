@@ -47,8 +47,10 @@ bool gBloomProfile = false;
 double gpuStaticMean(D3D11Renderer& gpu, ParticleWorld& world, const VisualTuning& tuning,
                      const cv::Mat& mask, int rounds) {
     double sum = 0.0;
+    const cv::Scalar backdrop = tuning.pureBlackBackground ? cv::Scalar::all(0)
+                                                           : cv::Scalar(36, 26, 20);
     for (int i = 0; i < rounds; ++i) {
-        cv::Mat frame(720, 1280, CV_8UC3, cv::Scalar(36, 26, 20));
+        cv::Mat frame(720, 1280, CV_8UC3, backdrop);
         const auto start = Clock::now();
         if (!gpu.render(frame, world, tuning, mask)) {
             throw std::runtime_error("GPU bloom-profile render failed");
@@ -100,7 +102,9 @@ void printBloomProfile(SoftwareRenderer& cpu, D3D11Renderer& gpu, ParticleWorld&
 Result measure(const char* name, D3D11Renderer& gpu, SoftwareRenderer& cpu,
                ParticleWorld& world, const VisualTuning& tuning, const cv::Mat& mask,
                const std::filesystem::path& output) {
-    cv::Mat gpuFrame(720, 1280, CV_8UC3, cv::Scalar(36, 26, 20));
+    const cv::Scalar backdrop = tuning.pureBlackBackground ? cv::Scalar::all(0)
+                                                           : cv::Scalar(36, 26, 20);
+    cv::Mat gpuFrame(720, 1280, CV_8UC3, backdrop);
     cv::Mat cpuFrame = gpuFrame.clone();
     if (!gpu.render(gpuFrame, world, tuning, mask)) {
         throw std::runtime_error("GPU frame render failed");
@@ -194,6 +198,14 @@ int main(int argc, char** argv) {
         SoftwareRenderer cpu;
         ParticleWorld world(8000, 0xA37E2026U);
         VisualTuning tuning;
+        const bool cameraBackdrop = argc > 1 && std::string(argv[argc - 1]) == "--camera-bg";
+        if (cameraBackdrop) {
+            // Kept for side-by-side captures against the camera-backed look.
+            tuning.pureBlackBackground = false;
+            std::cout << "Backdrop: camera (pure black disabled)\n";
+        } else {
+            std::cout << "Backdrop: pure black star sky\n";
+        }
         const bool advancedDemo = argc > 2 && std::string(argv[2]) == "--advanced-demo";
         if (advancedDemo) {
             // Deterministic non-default values used by the advanced-slider
@@ -223,6 +235,19 @@ int main(int argc, char** argv) {
         advanceSeconds(world, 0.22);
         measure("explode", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "03_gpu_explode.jpg");
+
+        // Prayer bridge and circle ring: the two effects the latest field report
+        // called "invisible", captured on the pure black sky for direct review.
+        world.setPrayerState(true, 1.0F, {-0.55F, 0.05F, 0.0F}, {0.55F, 0.05F, 0.0F});
+        advanceSeconds(world, 0.9);
+        measure("prayer", gpu, cpu, world, tuning, mask,
+                outputDir.empty() ? std::filesystem::path{} : outputDir / "04_gpu_prayer.jpg");
+        world.setPrayerState(false, 0.0F, {-0.55F, 0.05F, 0.0F}, {0.55F, 0.05F, 0.0F});
+        advanceSeconds(world, 0.6);
+        world.applyCircleVortex({0.0F, 0.05F, 0.0F}, 1, 1.0F);
+        advanceSeconds(world, 0.35);
+        measure("circle", gpu, cpu, world, tuning, mask,
+                outputDir.empty() ? std::filesystem::path{} : outputDir / "05_gpu_circle.jpg");
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "GPU benchmark failed: " << exception.what() << '\n';

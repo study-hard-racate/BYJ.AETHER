@@ -35,6 +35,9 @@ struct VisualTuning {
     float cinematicStrength = 0.55F;
     // Presentation default; H still recalls the tuning panel explicitly.
     bool immersivePresentation = true;
+    // Pure star sky: the camera image is replaced by black so the scene is only
+    // stars and particles. Detection still runs on the real frame.
+    bool pureBlackBackground = true;
     RendererBackendChoice rendererBackend = RendererBackendChoice::Auto;
 };
 

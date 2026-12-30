@@ -760,11 +760,14 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
 
     foregroundBloomSource = foregroundBloomSource && bloomEnabled;
     backgroundBloomSource = backgroundBloomSource && bloomEnabled;
+    // The prayer bridge pulses the whole bloom chain so the band reads instantly.
+    const float bloomGain = tuning.bloomStrength *
+                            (1.0F + 1.50F * std::clamp(worldStats.prayerGlow, 0.0F, 1.0F));
     if (foregroundBloomSource) {
-        addBloom(foregroundBloomBuffer_, tuning.bloomStrength, foregroundGlow_);
+        addBloom(foregroundBloomBuffer_, bloomGain, foregroundGlow_);
     }
     if (backgroundBloomSource) {
-        addBloom(backgroundBloomBuffer_, tuning.bloomStrength, backgroundGlow_);
+        addBloom(backgroundBloomBuffer_, bloomGain, backgroundGlow_);
     }
     compositeFrame(bgrImage, foregroundBloomSource, backgroundBloomSource,
                    occlusionActive ? &personAlpha : nullptr,
