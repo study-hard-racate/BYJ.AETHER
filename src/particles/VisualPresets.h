@@ -39,6 +39,11 @@ inline VisualPreset visualPresetFromKey(const char* key) {
 
 // Nebula restores the shipped defaults exactly, so choosing it can never make
 // the reference image worse than stage 4/5/6.
+//
+// Presets only shape the ambience (density, sprite size, trails, grading). The
+// effect strength that carries the gestures (bloom, core glow, impact gain) keeps
+// a floor in every preset: a light look must not make the bridge or the star ring
+// disappear, which is exactly what users reported for 极简.
 inline VisualTuning applyVisualPreset(VisualPreset preset, VisualTuning tuning) {
     const VisualTuning defaults;
     switch (preset) {
@@ -46,23 +51,23 @@ inline VisualTuning applyVisualPreset(VisualPreset preset, VisualTuning tuning) 
             tuning.densityScale = 0.70F;
             tuning.orbSizeScale = 0.88F;
             tuning.particleSizeScale = 0.95F;
-            tuning.bloomStrength = 0.34F;
+            tuning.bloomStrength = 0.50F;
             tuning.trailStrength = 1.15F;
             tuning.cinematicStrength = 0.88F;
-            tuning.coreGlow = 0.82F;
-            tuning.impactStrength = 0.86F;
+            tuning.coreGlow = 0.92F;
+            tuning.impactStrength = 0.95F;
             tuning.nearBokehRadiusPx = 18.0F;
             break;
         case VisualPreset::Minimal:
-            tuning.densityScale = 0.45F;
-            tuning.orbSizeScale = 0.72F;
-            tuning.particleSizeScale = 0.62F;
-            tuning.bloomStrength = 0.18F;
-            tuning.trailStrength = 0.45F;
-            tuning.cinematicStrength = 0.22F;
-            tuning.coreGlow = 0.75F;
-            tuning.impactStrength = 0.72F;
-            tuning.nearBokehRadiusPx = 8.0F;
+            tuning.densityScale = 0.60F;
+            tuning.orbSizeScale = 0.88F;
+            tuning.particleSizeScale = 0.76F;
+            tuning.bloomStrength = 0.42F;
+            tuning.trailStrength = 0.60F;
+            tuning.cinematicStrength = 0.28F;
+            tuning.coreGlow = 0.92F;
+            tuning.impactStrength = 0.95F;
+            tuning.nearBokehRadiusPx = 10.0F;
             break;
         case VisualPreset::Nebula:
         default:

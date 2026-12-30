@@ -5,6 +5,7 @@
 #include "particles/SoftwareRenderer.h"
 #include "render_metrics.h"
 #include "particles/VisualSettings.h"
+#include "particles/VisualPresets.h"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -245,9 +246,21 @@ int main(int argc, char** argv) {
         world.setPrayerState(false, 0.0F, {-0.55F, 0.05F, 0.0F}, {0.55F, 0.05F, 0.0F});
         advanceSeconds(world, 0.6);
         world.applyCircleVortex({0.0F, 0.05F, 0.0F}, 1, 1.0F);
-        advanceSeconds(world, 0.35);
+        advanceSeconds(world, 0.70);
         measure("circle", gpu, cpu, world, tuning, mask,
                 outputDir.empty() ? std::filesystem::path{} : outputDir / "05_gpu_circle.jpg");
+
+        // Same ring under the lightest preset: the effect must not be dimmed by it.
+        const VisualTuning minimalTuning =
+            applyVisualPreset(VisualPreset::Minimal, tuning);
+        world.setDensityScale(minimalTuning.densityScale);
+        world.setOrbSizeScale(minimalTuning.orbSizeScale);
+        world.setFlingSensitivity(minimalTuning.flingSensitivity);
+        world.applyCircleVortex({0.0F, 0.05F, 0.0F}, 1, 1.0F);
+        advanceSeconds(world, 0.70);
+        measure("circle_minimal", gpu, cpu, world, minimalTuning, mask,
+                outputDir.empty() ? std::filesystem::path{}
+                                  : outputDir / "06_gpu_circle_minimal.jpg");
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "GPU benchmark failed: " << exception.what() << '\n';

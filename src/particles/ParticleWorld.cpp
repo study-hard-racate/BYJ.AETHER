@@ -85,24 +85,32 @@ void ParticleWorld::initializeParticle(Particle& particle, bool randomizeHome) {
     // layer. Each layer owns its own depth band so the idle scene has parallax
     // instead of one flat plane of dots.
     const float rolePick = particle.twinklePhase / kTwoPi;
-    if (rolePick < 0.52F) {
-        const float local = rolePick / 0.52F;
+    if (rolePick < 0.50F) {
+        const float local = rolePick / 0.50F;
         particle.visualRole = ParticleVisualRole::AmbientDust;
-        particle.baseBrightness = 0.26F + 0.26F * local;
+        particle.baseBrightness = 0.30F + 0.30F * local;
         particle.sizeWorld = 0.0045F + 0.0040F * local;
         particle.ambientHome[2] = -0.95F + 0.55F * random01();
-    } else if (rolePick < 0.91F) {
-        const float local = (rolePick - 0.52F) / 0.39F;
+    } else if (rolePick < 0.85F) {
+        const float local = (rolePick - 0.50F) / 0.35F;
         particle.visualRole = ParticleVisualRole::AmbientMist;
-        particle.baseBrightness = 0.07F + 0.07F * local;
-        particle.sizeWorld = 0.012F + 0.012F * local;
+        particle.baseBrightness = 0.09F + 0.09F * local;
+        particle.sizeWorld = 0.016F + 0.016F * local;
         particle.ambientHome[2] = -0.45F + 0.85F * random01();
-    } else {
-        const float local = (rolePick - 0.91F) / 0.09F;
+    } else if (rolePick < 0.972F) {
+        const float local = (rolePick - 0.85F) / 0.122F;
         particle.visualRole = ParticleVisualRole::AmbientBokeh;
-        particle.baseBrightness = 0.18F + 0.16F * local;
+        particle.baseBrightness = 0.20F + 0.16F * local;
         particle.sizeWorld = 0.040F + 0.032F * local;
         particle.ambientHome[2] = 0.30F + 0.65F * random01();
+    } else {
+        // Sparse bright stars: the top of the brightness hierarchy, drawn with a
+        // four-point flare by both backends.
+        const float local = (rolePick - 0.972F) / 0.028F;
+        particle.visualRole = ParticleVisualRole::AmbientStar;
+        particle.baseBrightness = 0.80F + 0.20F * local;
+        particle.sizeWorld = 0.0090F + 0.0050F * local;
+        particle.ambientHome[2] = -0.20F + 1.00F * random01();
     }
     particle.brightness = particle.baseBrightness;
     particle.hasSavedVelocity = false;
@@ -207,12 +215,40 @@ void ParticleWorld::applyCircleVortex(const cv::Vec3f& center, int direction, fl
     vortex_.active = true;
     vortex_.center = center;
     vortex_.ageSec = 0.0F;
-    vortex_.lifetimeSec = 1.60F;
+    // Two seconds, and the ring never shrinks below a preset-independent floor:
+    // the gesture has to be readable even in the lightest look.
+    vortex_.lifetimeSec = 2.00F;
     vortex_.direction = direction >= 0 ? 1 : -1;
     vortex_.rateRadPerSec = std::clamp(3.4F * clampedStrength, 1.4F, 6.2F);
-    // Trigger flash: the expanding ring is the "something happened" cue, and it
-    // feeds the bloom pulse for free.
-    spawnShockwave(center, std::clamp(0.85F * clampedStrength, 0.5F, 1.20F));
+    vortex_.ringRadius = 1.18F * clampedStrength * std::max(orbSizeScale_, 0.95F);
+    // Trigger flash plus the dedicated ring: the flash lifts the whole frame for a
+    // moment, the ring then carries the "something happened" cue for two seconds.
+    circleFlash_ = 1.0F;
+    spawnCircleRing(center, vortex_.ringRadius);
+}
+
+void ParticleWorld::spawnCircleRing(const cv::Vec3f& center, float radius) {
+    Shockwave* slot = nullptr;
+    for (Shockwave& shockwave : shockwaves_) {
+        if (!shockwave.active) {
+            slot = &shockwave;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &*std::min_element(shockwaves_.begin(), shockwaves_.end(),
+                                  [](const Shockwave& lhs, const Shockwave& rhs) {
+                                      return lhs.ageSec / std::max(1.0e-3F, lhs.lifetimeSec) <
+                                             rhs.ageSec / std::max(1.0e-3F, rhs.lifetimeSec);
+                                  });
+    }
+    slot->active = true;
+    slot->circle = true;
+    slot->center = center;
+    slot->ageSec = 0.0F;
+    slot->lifetimeSec = 2.00F;
+    slot->maxRadius = std::max(0.30F, radius);
+    slot->strength = 1.30F;
 }
 
 void ParticleWorld::setPrayerState(bool active, float compression,
@@ -637,7 +673,11 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
                               0.0F, 1.0F);
         const cv::Vec3f delta = particle.position - vortex_.center;
         const float planar = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1]);
-        vortexBand = std::clamp(1.0F - std::abs(planar - 0.78F) / 0.70F, 0.0F, 1.0F);
+        // The band sits exactly on the drawn ring radius, with a tolerance that
+        // keeps a visible amount of stars on it in every density preset.
+        const float bandWidth = std::max(0.70F, vortex_.ringRadius * 0.62F);
+        vortexBand = std::clamp(1.0F - std::abs(planar - vortex_.ringRadius) / bandWidth,
+                                0.0F, 1.0F);
         if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
             const float angle = vortex_.rateRadPerSec * vortexRemaining * vortexBand *
                                 static_cast<float>(vortex_.direction) * dt;
@@ -648,8 +688,8 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
             // Pull the band particles onto one radius so the swirl reads as a
             // drawn ring instead of a loose cloud.
             if (planar > 1.0e-4F) {
-                const float pull =
-                    (0.78F - planar) * std::clamp(2.2F * vortexRemaining * dt, 0.0F, 0.40F);
+                const float pull = (vortex_.ringRadius - planar) *
+                                   std::clamp(2.6F * vortexRemaining * dt, 0.0F, 0.45F);
                 particle.position[0] += delta[0] / planar * pull;
                 particle.position[1] += delta[1] / planar * pull;
             }
@@ -662,7 +702,8 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
     if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
         // The ring reads through the particles themselves: a hard brightness bump
         // plus bloom, so the star ring is unmistakable on a black sky.
-        particle.brightness *= 1.0F + 1.15F * vortexBand * vortexRemaining;
+        particle.brightness = std::min(1.0F, particle.brightness *
+                                                 (1.0F + 3.20F * vortexBand * vortexRemaining));
     }
 }
 
@@ -682,6 +723,7 @@ void ParticleWorld::spawnShockwave(const cv::Vec3f& center, float strength) {
                                   });
     }
     slot->active = true;
+    slot->circle = false;
     slot->center = center;
     slot->ageSec = 0.0F;
     slot->lifetimeSec = 0.62F;
@@ -726,6 +768,10 @@ void ParticleWorld::stepFixed(float dt) {
         if (vortex_.ageSec >= vortex_.lifetimeSec) {
             vortex_.active = false;
         }
+    }
+    // The trigger flash is a short full-screen lift, independent of any preset.
+    if (circleFlash_ > 0.0F) {
+        circleFlash_ = std::max(0.0F, circleFlash_ - dt / 0.42F);
     }
 }
 
@@ -861,14 +907,19 @@ ParticleWorldStats ParticleWorld::stats() const {
     // this single value so the burst flash cannot drift between CPU and GPU.
     float pulse = 0.0F;
     for (const Shockwave& shockwave : shockwaves_) {
-        if (!shockwave.active || shockwave.lifetimeSec <= 0.0F) {
+        if (!shockwave.active || shockwave.lifetimeSec <= 0.0F || shockwave.circle) {
+            // The circle ring keeps its own envelope: it must not hold the burst
+            // exposure lift up for its whole two second life.
             continue;
         }
         const float remaining = 1.0F - std::clamp(shockwave.ageSec / shockwave.lifetimeSec,
                                                   0.0F, 1.0F);
         pulse += shockwave.strength * remaining * remaining;
     }
+    // Circle trigger: one short, preset-independent full-frame flash.
+    pulse = std::max(pulse, 2.20F * circleFlash_);
     result.impactPulse = std::clamp(pulse, 0.0F, 1.0F);
+    result.circleFlash = std::clamp(circleFlash_, 0.0F, 1.0F);
     result.freezeTone = std::clamp(freezeTone_, 0.0F, 1.0F);
     result.handFade = std::clamp(handFade_, 0.0F, 1.0F);
     result.frozen = frozen_;

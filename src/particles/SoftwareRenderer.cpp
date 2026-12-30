@@ -250,6 +250,36 @@ void SoftwareRenderer::addAmbientSprite(cv::Mat& image, float centerX, float cen
     }
 }
 
+void SoftwareRenderer::drawStarFlare(cv::Mat& image, const Particle& particle,
+                                     const cv::Point2f& screen, float radiusPx,
+                                     const look::RoleStyle& style, float ambientGain,
+                                     const cv::Mat* personAlpha) const {
+    if (particle.visualRole != ParticleVisualRole::AmbientStar) {
+        return;
+    }
+    // Three dots per ray, shrinking outward, so the sparkle reads as a cross
+    // instead of four floating dots. Offsets and energies are mirrored by the
+    // D3D11 instance builder.
+    constexpr float kRayDistance[3]{1.25F, 2.05F, 2.95F};
+    constexpr float kRayRadius[3]{0.46F, 0.32F, 0.20F};
+    constexpr float kRayEnergy[3]{0.34F, 0.19F, 0.10F};
+    const cv::Vec3f color = style.color.vec();
+    for (int axis = 0; axis < 2; ++axis) {
+        for (int side = -1; side <= 1; side += 2) {
+            for (int step = 0; step < 3; ++step) {
+                const float offset = radiusPx * kRayDistance[step] * static_cast<float>(side);
+                const float spikeRadius =
+                    std::max(look::kMinSpriteRadiusPx, radiusPx * kRayRadius[step]);
+                addAmbientSprite(image,
+                                 screen.x + (axis == 0 ? offset : 0.0F),
+                                 screen.y + (axis == 1 ? offset : 0.0F),
+                                 selectSprite(spikeRadius), color,
+                                 style.energy * ambientGain * kRayEnergy[step], personAlpha);
+            }
+        }
+    }
+}
+
 void SoftwareRenderer::addBloom(const cv::Mat& emission, float strength, cv::Mat& glow) const {
     if (emission.empty() || emission.type() != CV_32FC3) {
         glow.release();
@@ -372,8 +402,11 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             continue;
         }
         const float progress = std::clamp(shockwave.ageSec / shockwave.lifetimeSec, 0.0F, 1.0F);
-        const float fade = std::pow(1.0F - progress, 1.55F);
-        const float radius = shockwave.maxRadius * std::pow(progress, 0.58F);
+        const bool circleRing = shockwave.circle;
+        // The circle ring decays gently and keeps a thick, bright stroke so the
+        // gesture stays visible for its whole two seconds in every preset.
+        const float fade = std::pow(1.0F - progress, circleRing ? 1.05F : 1.55F);
+        const float radius = shockwave.maxRadius * std::pow(progress, circleRing ? 0.46F : 0.58F);
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
         cv::Mat& target = behind ? background : foreground;
@@ -388,8 +421,10 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             ringMask_.create(foreground.size(), CV_8UC1);
             ringStrokeMask_.create(foreground.size(), CV_8UC1);
         }
-        const float strokeWidth[3]{1.0F, 3.6F, 8.0F};
-        const float strokeAlpha[3]{1.0F, 0.42F, 0.17F};
+        const float strokeWidth[3]{circleRing ? 2.4F : 1.0F, circleRing ? 7.0F : 3.6F,
+                                   circleRing ? 15.0F : 8.0F};
+        const float strokeAlpha[3]{1.0F, circleRing ? 0.62F : 0.42F,
+                                   circleRing ? 0.34F : 0.17F};
         const float radiusPx = radius * focal / center.depth;
         // Only the annulus is touched: the mask, the max-blend and the pixel
         // list all live inside this ROI instead of the whole frame.
@@ -440,21 +475,30 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             cv::max(maskRoi, strokeRoi, maskRoi);
         }
         cv::findNonZero(maskRoi, activeRingPixels_);
-        const cv::Vec3f coreColor = look::kShockwaveCoreColor.vec();
-        const cv::Vec3f haloColor = look::kShockwaveHaloColor.vec();
+        const cv::Vec3f coreColor =
+            (circleRing ? look::kCircleRingCoreColor : look::kShockwaveCoreColor).vec();
+        const cv::Vec3f haloColor =
+            (circleRing ? look::kCircleRingHaloColor : look::kShockwaveHaloColor).vec();
+        // The circle ring cannot be dimmed by a light preset.
+        const float ringGain = circleRing ? std::max(impactGain, look::kCircleRingGainFloor)
+                                          : impactGain;
+        const float ringEnergy = circleRing ? look::kCircleRingEnergy : look::kShockwaveCoreEnergy;
         for (const cv::Point& point : activeRingPixels_) {
             const float alpha = static_cast<float>(maskRoi.at<unsigned char>(point)) / 255.0F;
             const float soft = std::pow(alpha, 0.75F);
             const cv::Vec3f color = coreColor * soft + haloColor * (1.0F - soft);
             float* pixel = target.ptr<float>(point.y + region.y) + (point.x + region.x) * 3;
-            const float energy = soft * fade * look::kShockwaveCoreEnergy * impactGain;
+            const float energy = soft * fade * ringEnergy * ringGain;
             pixel[0] = std::min(kMaxEmission, pixel[0] + color[0] * energy);
             pixel[1] = std::min(kMaxEmission, pixel[1] + color[1] * energy);
             pixel[2] = std::min(kMaxEmission, pixel[2] + color[2] * energy);
         }
-        // Burst flash: the release point itself lights up for a few frames.
-        const float flashGain = std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
-                                (0.6F + 0.4F * shockwave.strength) * impactGain;
+        // Burst flash: the release point itself lights up for a few frames. The
+        // circle ring keeps a steady glow at its centre instead of a burst flash.
+        const float flashGain = circleRing
+                                    ? 0.35F * (1.0F - progress)
+                                    : std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
+                                          (0.6F + 0.4F * shockwave.strength) * impactGain;
         if (flashGain > 0.005F) {
             const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
             for (std::size_t i = 0; i < look::kImpactGlowCount; ++i) {
@@ -611,6 +655,8 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                              selectSprite(radiusPx), style.color.vec(),
                              style.energy * ambientGain,
                              behind ? &personAlpha : nullptr);
+            drawStarFlare(bgrImage, particle, current.screen, radiusPx, style, ambientGain,
+                          behind ? &personAlpha : nullptr);
         }
         return;
     }

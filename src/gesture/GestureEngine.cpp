@@ -730,6 +730,15 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         prayerBlock = PrayerBlock::Gathering;
     }
 
+    // Two open palms are a prayer intent at any distance, so they must never read
+    // as the freeze gesture. Strictly two *open* palms: a Neutral second hand is
+    // still "not an open palm" and keeps the original freeze semantics.
+    const auto palmOpenForPrayer = [](const SideTracker& tracker) {
+        return tracker.observed && tracker.rawPosture == HandPosture::Open;
+    };
+    const bool bothPalmsOpen =
+        !soloMode && palmOpenForPrayer(controlSide) && palmOpenForPrayer(actionSide);
+
     if (unlocked_) {
         const auto pinchEvent = [&](HandSide side, const Transition& transition,
                                     GestureSnapshot& output) {
@@ -803,7 +812,8 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         if (controlSideTransition.changed) {
             if (controlSideTransition.to == HandPosture::Open &&
                 controlSideTransition.from != HandPosture::Open &&
-                mode_ != InteractionMode::Frozen && !prayerApproach && !releaseConsumed) {
+                mode_ != InteractionMode::Frozen && !prayerApproach && !releaseConsumed &&
+                !bothPalmsOpen) {
                 mode_ = InteractionMode::Frozen;
                 snapshot.events.push_back(
                     {GestureEventType::LeftFreeze, timestampSec,
@@ -823,6 +833,15 @@ GestureSnapshot GestureEngine::update(double timestampSec,
         // thaw automatically instead of making the user fist first. Freezing with
         // one lone palm keeps working because this needs both palms in the band.
         if (mode_ == InteractionMode::Frozen && prayerNear) {
+            mode_ = InteractionMode::Idle;
+            snapshot.events.push_back(
+                {GestureEventType::LeftUnfreeze, timestampSec, ReleaseIntent::None, {}});
+        }
+
+        // Same rule for a wide prayer pose: two open palms anywhere on screen mean
+        // the user is starting the bridge, so a stale freeze must thaw immediately
+        // and leave the scene in the prayer candidate state.
+        if (mode_ == InteractionMode::Frozen && bothPalmsOpen) {
             mode_ = InteractionMode::Idle;
             snapshot.events.push_back(
                 {GestureEventType::LeftUnfreeze, timestampSec, ReleaseIntent::None, {}});

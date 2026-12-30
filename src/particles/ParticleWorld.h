@@ -79,6 +79,8 @@ private:
                      const cv::Vec3f& preferredDirection = {1.0F, 0.0F, 0.0F},
                      float directionalStrength = 0.55F);
     void spawnShockwave(const cv::Vec3f& center, float strength);
+    // Dedicated circle-gesture ring: long lived, thick and preset independent.
+    void spawnCircleRing(const cv::Vec3f& center, float radius);
 
     Camera3D camera_;
     std::vector<Particle> particles_;
@@ -108,6 +110,8 @@ private:
     // reach them instead of sitting as a small orb in the middle.
     float prayerSpan_ = 1.10F;
     CircleVortex vortex_;
+    // Full-screen flash envelope fired by the circle gesture (0..1, decays fast).
+    float circleFlash_ = 0.0F;
     bool palmTargetActive_ = false;
     cv::Vec3f palmTargetWorld_{};
     cv::Vec3f pendingLaunchDirection_{1.0F, 0.0F, 0.0F};

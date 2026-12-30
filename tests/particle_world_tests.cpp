@@ -365,11 +365,51 @@ void testCircleVortexField() {
         twisted.stepFixed();
     }
     require(twisted.stats().vortexActive, "circle vortex faded before 1.5 s");
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 45; ++i) {
         twisted.stepFixed();
     }
     require(!twisted.stats().vortexActive, "circle vortex never expired");
 
+    // The dedicated ring owns its own two second life and must not rely on the
+    // burst exposure pulse, which would keep the whole frame lifted.
+    {
+        ParticleWorld ringWorld(1500, 33U);
+        for (int i = 0; i < 20; ++i) {
+            ringWorld.stepFixed();
+        }
+        ringWorld.applyCircleVortex({0.0F, 0.0F, 0.0F}, 1, 1.0F);
+        const auto circleRing = [&]() -> const Shockwave* {
+            for (const Shockwave& shockwave : ringWorld.shockwaves()) {
+                if (shockwave.active && shockwave.circle) {
+                    return &shockwave;
+                }
+            }
+            return nullptr;
+        };
+        const Shockwave* ring = circleRing();
+        require(ring != nullptr, "the circle gesture spawned no ring");
+        require(ring->lifetimeSec >= 1.90F, "the circle ring is shorter than two seconds");
+        require(ringWorld.stats().circleFlash > 0.9F,
+                "the circle trigger did not fire its full-frame flash");
+        // The ring must not keep the burst exposure lift up: after the short flash
+        // the frame returns to normal while the ring is still drawing.
+        for (int i = 0; i < 40; ++i) {
+            ringWorld.stepFixed();
+        }
+        require(ringWorld.stats().impactPulse < 0.20F,
+                "the circle ring holds the burst exposure lift for its whole life");
+        require(circleRing() != nullptr, "the circle ring died with the flash");
+        // A light look must not shrink the ring below the visible size.
+        ringWorld.setOrbSizeScale(0.50F);
+        ringWorld.applyCircleVortex({0.0F, 0.0F, 0.0F}, 1, 1.0F);
+        ring = circleRing();
+        require(ring != nullptr && ring->maxRadius >= 1.0F,
+                "a light look shrank the circle ring below the visible size");
+        for (int i = 0; i < 60; ++i) {
+            ringWorld.stepFixed();
+        }
+        require(ringWorld.stats().circleFlash == 0.0F, "the circle flash never decayed");
+    }
     // Ring particles are pulled onto one radius, so the swirl reads as a ring.
     ParticleWorld suction(1500, 21U);
     for (int i = 0; i < 30; ++i) {

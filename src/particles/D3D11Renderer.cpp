@@ -25,7 +25,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 
-constexpr int kMaxParticleInstances = 8192;
+constexpr int kMaxParticleInstances = 12288;
 constexpr int kMaxRingInstances = 16;
 
 struct alignas(16) FrameConstants {
@@ -991,6 +991,31 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         if (spriteTarget.size() < static_cast<std::size_t>(kMaxParticleInstances)) {
             spriteTarget.push_back(sprite);
         }
+        if (particle.state == ParticleState::Ambient &&
+            particle.visualRole == ParticleVisualRole::AmbientStar) {
+            // Four-point flare, identical offsets/energies to the software path.
+            constexpr float kRayDistance[3]{1.25F, 2.05F, 2.95F};
+            constexpr float kRayRadius[3]{0.46F, 0.32F, 0.20F};
+            constexpr float kRayEnergy[3]{0.34F, 0.19F, 0.10F};
+            for (int axis = 0; axis < 2; ++axis) {
+                for (int side = -1; side <= 1; side += 2) {
+                    for (int step = 0; step < 3; ++step) {
+                        if (spriteTarget.size() >=
+                            static_cast<std::size_t>(kMaxParticleInstances)) {
+                            break;
+                        }
+                        const float offset =
+                            radiusPx * kRayDistance[step] * static_cast<float>(side);
+                        const float spikeRadius = std::max(look::kMinSpriteRadiusPx,
+                                                           radiusPx * kRayRadius[step]);
+                        spriteTarget.push_back(makeSprite(
+                            current.screen.x + (axis == 0 ? offset : 0.0F),
+                            current.screen.y + (axis == 1 ? offset : 0.0F), spikeRadius,
+                            style.intensity * kRayEnergy[step], style.bgr));
+                    }
+                }
+            }
+        }
         if (particle.state == ParticleState::Ambient || trailGain <= 0.005F ||
             style.trailSeconds <= 0.0F) continue;
         const float speed = vectorLength(particle.velocity);
@@ -1034,13 +1059,23 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     for (const Shockwave& shockwave : world.shockwaves()) {
         if (!shockwave.active || shockwave.lifetimeSec <= 0.0F) continue;
         const float progress = std::clamp(shockwave.ageSec / shockwave.lifetimeSec, 0.0F, 1.0F);
-        const float fade = std::pow(1.0F - progress, 1.55F);
-        const float worldRadius = shockwave.maxRadius * std::pow(progress, 0.58F);
+        const bool circleRing = shockwave.circle;
+        const float fade = std::pow(1.0F - progress, circleRing ? 1.05F : 1.55F);
+        const float worldRadius =
+            shockwave.maxRadius * std::pow(progress, circleRing ? 0.46F : 0.58F);
         const ProjectedPoint center = camera.project(shockwave.center, width, height);
         if (!center.visible || center.depth <= 0.05F) continue;
         const bool behind = occlusionActive &&
                             camera.worldToCameraRotated(shockwave.center)[2] < 0.0F;
         std::vector<RingInstance>& rings = behind ? bgRings : fgRings;
+        // The circle ring ignores a light preset: thick strokes and a gain floor.
+        const float ringGain = circleRing ? std::max(impactGain, look::kCircleRingGainFloor)
+                                          : impactGain;
+        const float ringEnergy = circleRing ? look::kCircleRingEnergy : look::kShockwaveCoreEnergy;
+        const look::Rgb coreColor =
+            circleRing ? look::kCircleRingCoreColor : look::kShockwaveCoreColor;
+        const look::Rgb haloColor =
+            circleRing ? look::kCircleRingHaloColor : look::kShockwaveHaloColor;
         // Two concentric bands: a bright narrow rim plus a wide dim skirt, the
         // GPU counterpart of the three soft strokes used by the CPU renderer.
         RingInstance ring;
@@ -1048,22 +1083,26 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         ring.centerY = center.screen.y;
         ring.radius = worldRadius * focal / center.depth;
         ring.phase = shockwave.ageSec * 3.7F + shockwave.center[0];
-        ring.width = 2.4F;
-        ring.energy = fade * look::kShockwaveCoreEnergy * impactGain;
-        ring.red = look::kShockwaveCoreColor.r;
-        ring.green = look::kShockwaveCoreColor.g;
-        ring.blue = look::kShockwaveCoreColor.b;
+        ring.width = circleRing ? 5.0F : 2.4F;
+        ring.energy = fade * ringEnergy * ringGain;
+        ring.red = coreColor.r;
+        ring.green = coreColor.g;
+        ring.blue = coreColor.b;
         if (rings.size() < static_cast<std::size_t>(kMaxRingInstances)) rings.push_back(ring);
         RingInstance halo = ring;
-        halo.width = 9.0F;
-        halo.energy = fade * look::kShockwaveHaloEnergy * impactGain;
-        halo.red = look::kShockwaveHaloColor.r;
-        halo.green = look::kShockwaveHaloColor.g;
-        halo.blue = look::kShockwaveHaloColor.b;
+        halo.width = circleRing ? 16.0F : 9.0F;
+        halo.energy = fade * (circleRing ? look::kCircleRingEnergy * 0.46F
+                                         : look::kShockwaveHaloEnergy) *
+                      ringGain;
+        halo.red = haloColor.r;
+        halo.green = haloColor.g;
+        halo.blue = haloColor.b;
         if (rings.size() < static_cast<std::size_t>(kMaxRingInstances)) rings.push_back(halo);
 
-        const float flashGain = std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
-                                (0.6F + 0.4F * shockwave.strength) * impactGain;
+        const float flashGain = circleRing
+                                    ? 0.35F * (1.0F - progress)
+                                    : std::clamp(worldStats.impactPulse, 0.0F, 1.0F) *
+                                          (0.6F + 0.4F * shockwave.strength) * impactGain;
         if (flashGain > 0.005F) {
             const float flashRadius = shockwave.maxRadius * 0.34F * focal / center.depth;
             std::vector<SpriteInstance>& flash = behind ? bgEnergy : fgEnergy;

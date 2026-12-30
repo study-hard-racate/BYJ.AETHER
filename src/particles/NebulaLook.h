@@ -54,6 +54,11 @@ inline RoleStyle roleStyle(ParticleVisualRole role, float brightness, float char
         case ParticleVisualRole::AmbientBokeh:
             style = {{0.58F, 0.78F, 1.00F}, brightness * 0.46F, 1.00F, 0.0F, 0.0F, false};
             break;
+        case ParticleVisualRole::AmbientStar:
+            // White-blue and clearly the brightest ambient layer: the flare drawn
+            // around it by both backends needs a cool base to read as a star.
+            style = {{1.00F, 0.96F, 0.90F}, brightness * 1.25F, 1.00F, 0.0F, 0.0F, false};
+            break;
         case ParticleVisualRole::EnergyCore:
             style = {{0.38F, 0.72F, 1.00F}, brightness * (0.58F + 0.28F * charge),
                      0.72F, 0.030F, 0.30F, true};
@@ -174,5 +179,12 @@ constexpr Rgb kShockwaveCoreColor{0.96F, 0.82F, 0.72F};
 constexpr Rgb kShockwaveHaloColor{0.80F, 0.62F, 0.52F};
 constexpr float kShockwaveCoreEnergy = 0.55F;
 constexpr float kShockwaveHaloEnergy = 0.26F;
+
+// Circle-gesture ring: violet-cyan so it is instantly distinguishable from the
+// warm release burst. Presets never dim it below the floor below.
+constexpr Rgb kCircleRingCoreColor{0.96F, 0.66F, 0.68F};
+constexpr Rgb kCircleRingHaloColor{0.84F, 0.42F, 0.58F};
+constexpr float kCircleRingEnergy = 0.86F;
+constexpr float kCircleRingGainFloor = 1.05F;
 
 }  // namespace aether::particles::look

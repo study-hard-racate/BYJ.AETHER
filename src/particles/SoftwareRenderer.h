@@ -1,5 +1,6 @@
 #pragma once
 
+#include "particles/NebulaLook.h"
 #include "particles/ParticleWorld.h"
 #include "particles/VisualSettings.h"
 
@@ -51,6 +52,11 @@ private:
     static void addAmbientSprite(cv::Mat& image, float centerX, float centerY,
                                  const Sprite& sprite, const cv::Vec3f& color,
                                  float strength, const cv::Mat* personAlpha);
+    // Four-point flare around a bright star. Shared offsets with the D3D11
+    // backend so both render the same sparkle.
+    void drawStarFlare(cv::Mat& image, const Particle& particle, const cv::Point2f& screen,
+                       float radiusPx, const look::RoleStyle& style, float ambientGain,
+                       const cv::Mat* personAlpha) const;
     void addBloom(const cv::Mat& emission, float strength, cv::Mat& glow) const;
     // Bright core, cool shell and wide haze drawn straight into the HDR layers
     // so the gathered nebula has a light source instead of only orbiting dots.

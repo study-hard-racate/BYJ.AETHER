@@ -428,32 +428,38 @@ void testFrozenReleaseIsConsumed() {
     }
     require(froze, "frozen-release test could not freeze scene");
 
+    // The right hand opens while frozen: no release may be emitted, and the two
+    // open palms now thaw the scene instead of leaving it stuck in the freeze.
+    bool thawedByOpenPalms = false;
     for (int i = 0; i < 7; ++i) {
         const GestureSnapshot snapshot = engine.update(time, {
             makeHand(HandSide::Left, kOpen, 260.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
         });
-        require(snapshot.mode == InteractionMode::Frozen,
-                "right-hand release broke active freeze");
+        thawedByOpenPalms =
+            thawedByOpenPalms || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
         require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
                     !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
                 "right-hand release was emitted while scene was frozen");
         time += 1.0 / 30.0;
     }
+    require(thawedByOpenPalms, "two open palms did not thaw the frozen scene");
 
-    bool unfreezed = false;
+    // A left fist now confirms the thaw: the scene stays idle and the release is
+    // still never replayed.
+    bool stayedIdle = true;
     for (int i = 0; i < 8; ++i) {
         const GestureSnapshot snapshot = engine.update(time, {
             makeHand(HandSide::Left, kFist, 260.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 820.0F, 360.0F),
         });
-        unfreezed = unfreezed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+        stayedIdle = stayedIdle && snapshot.mode == InteractionMode::Idle;
         require(!hasEvent(snapshot, GestureEventType::RightReleaseLaunch) &&
                     !hasEvent(snapshot, GestureEventType::RightReleaseExplode),
                 "consumed frozen release was emitted after unfreeze");
         time += 1.0 / 30.0;
     }
-    require(unfreezed, "left fist did not unfreeze after consumed right release");
+    require(stayedIdle, "the scene left the idle state after the thaw");
 }
 
 void testUnlockRequiresContinuousVisibleHands() {
@@ -1197,20 +1203,23 @@ void testPrayerOcclusionTolerance() {
     }
     require(snapshot.mode == InteractionMode::Frozen, "the scene did not freeze first");
 
-    // Approach zone entry (gap ~1.2 palms), still frozen.
+    // Approach zone entry (gap ~1.2 palms): two open palms thaw the freeze right
+    // away now, and the pose stays a prayer candidate until the palms close.
+    bool thawed = false;
     for (int i = 0; i < 6; ++i) {
         snapshot = thawEngine.update(time, {
             makeHand(HandSide::Left, kOpen, 450.0F, 360.0F),
             makeHand(HandSide::Right, kOpen, 560.0F, 360.0F),
         });
+        thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
         time += 1.0 / 30.0;
     }
+    require(thawed, "two open palms in the approach zone did not thaw the scene");
     require(snapshot.prayer.block == PrayerBlock::Distance ||
-                snapshot.prayer.approach,
+                snapshot.prayer.block == PrayerBlock::None,
             "the approach zone was not recognised before the occlusion");
 
     // Second palm disappears while the first keeps the touching pose.
-    bool thawed = false;
     bool bridgedWhileHidden = false;
     for (int i = 0; i < 30; ++i) {
         snapshot = thawEngine.update(time, {makeHand(HandSide::Left, kOpen, 450.0F, 360.0F)});
@@ -1219,8 +1228,97 @@ void testPrayerOcclusionTolerance() {
             bridgedWhileHidden || hasEvent(snapshot, GestureEventType::PrayerCompressed);
         time += 1.0 / 30.0;
     }
-    require(thawed, "an occluded prayer pose could not thaw the frozen scene");
     require(bridgedWhileHidden, "an occluded prayer pose did not form the bridge");
+}
+
+void testPrayerBeatsFreezeAtAnyDistance() {
+    // Two open palms are a prayer intent regardless of the gap: the freeze must
+    // never fire while both palms are open, even at 2.5+ palm widths (the field
+    // report froze the scene before the user could reach the approach zone).
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        bool froze = false;
+        GestureSnapshot snapshot;
+        for (int i = 0; i < 18; ++i) {
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
+                makeHand(HandSide::Right, kOpen, 1040.0F, 360.0F),
+            });
+            froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+            time += 1.0 / 30.0;
+        }
+        require(!froze && snapshot.mode == InteractionMode::Idle,
+                "two open palms far apart still froze the scene");
+        require(snapshot.prayer.block == PrayerBlock::Distance,
+                "a wide open-palm pose is not reported as a prayer candidate");
+        require(!snapshot.prayer.active, "a wide open-palm pose formed the bridge");
+    }
+
+    // The same pose, hands together, still builds the bridge.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        bool compressed = false;
+        GestureSnapshot snapshot;
+        for (int i = 0; i < 12; ++i) {
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kOpen, 452.0F, 360.0F),
+                makeHand(HandSide::Right, kOpen, 476.0F, 360.0F),
+            });
+            compressed = compressed || hasEvent(snapshot, GestureEventType::PrayerCompressed);
+            time += 1.0 / 30.0;
+        }
+        require(compressed && snapshot.prayer.active,
+                "two open palms close together did not build the bridge");
+    }
+
+    // One open palm with a fist on the other side keeps the freeze semantics.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        bool froze = false;
+        GestureSnapshot snapshot;
+        for (int i = 0; i < 12; ++i) {
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
+                makeHand(HandSide::Right, kFist, 900.0F, 360.0F),
+            });
+            froze = froze || hasEvent(snapshot, GestureEventType::LeftFreeze);
+            time += 1.0 / 30.0;
+        }
+        require(froze && snapshot.mode == InteractionMode::Frozen,
+                "an open palm with a distant fist no longer freezes");
+    }
+
+    // A frozen scene thaws as soon as the second open palm appears, even far away.
+    {
+        GestureEngine engine;
+        double time = 0.0;
+        unlockEngine(engine, time);
+        GestureSnapshot snapshot;
+        for (int i = 0; i < 12; ++i) {
+            snapshot = engine.update(time, {makeHand(HandSide::Left, kOpen, 250.0F, 360.0F)});
+            time += 1.0 / 30.0;
+        }
+        require(snapshot.mode == InteractionMode::Frozen, "the scene did not freeze first");
+        bool thawed = false;
+        for (int i = 0; i < 10; ++i) {
+            snapshot = engine.update(time, {
+                makeHand(HandSide::Left, kOpen, 250.0F, 360.0F),
+                makeHand(HandSide::Right, kOpen, 1040.0F, 360.0F),
+            });
+            thawed = thawed || hasEvent(snapshot, GestureEventType::LeftUnfreeze);
+            time += 1.0 / 30.0;
+        }
+        require(thawed && snapshot.mode == InteractionMode::Idle,
+                "a second open palm did not thaw the frozen scene");
+        require(snapshot.prayer.block != PrayerBlock::Frozen,
+                "a thawed wide prayer pose still reports the frozen gate");
+    }
 }
 
 }  // namespace
@@ -1243,6 +1341,7 @@ int main() {
         testCircleGesture();
         testPrayerFreezePriority();
         testPrayerOcclusionTolerance();
+        testPrayerBeatsFreezeAtAnyDistance();
         testCircleGestureRealistic();
         testOneHandMode();
         std::cout << "Gesture state tests passed: posture, normalization, neutral unlock, "
@@ -1250,7 +1349,8 @@ int main() {
                      "freeze/unfreeze, pinch, loss hold, identity, frozen-release consumption, "
                      "the prayer bridge gates, touching-palm engagement, bridge diagnostics, "
                      "short single-hand loss tolerance, freeze/bridge priority, occlusion "
-                     "tolerance during the prayer pose, "
+                     "tolerance during the prayer pose, two-open-palm priority over the "
+                     "freeze at any distance, "
                      "the circle gesture false-trigger cases, realistic irregular/slow/noisy "
                      "loops and one-hand mode.\n";
         return 0;

@@ -97,6 +97,15 @@ void testPresetsAreDistinct() {
                 minimal.bloomStrength < ink.bloomStrength &&
                 minimal.particleSizeScale < ink.particleSizeScale,
             "minimal preset is not the lightest of the three looks");
+    // Effect strength is not part of the look: every preset has to keep the
+    // bridge and the star ring readable on the black sky.
+    for (const VisualPreset preset :
+         {VisualPreset::Nebula, VisualPreset::Ink, VisualPreset::Minimal}) {
+        const VisualTuning tuned = applyVisualPreset(preset, VisualTuning{});
+        require(tuned.bloomStrength >= 0.40F && tuned.impactStrength >= 0.90F &&
+                    tuned.coreGlow >= 0.90F,
+                "a preset dimmed the gesture effects below the readable floor");
+    }
 }
 
 void testPresetKeyRoundTrip() {

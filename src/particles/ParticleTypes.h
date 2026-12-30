@@ -32,6 +32,9 @@ enum class ParticleVisualRole : std::uint8_t {
     AmbientDust,   // far, small, cool and numerous
     AmbientMist,   // mid, wide and very dim haze
     AmbientBokeh,  // near, large warm light spots
+    // Sparse bright stars: white-blue, slightly larger, drawn with a four-point
+    // flare on both backends so the sky has a clear brightness hierarchy.
+    AmbientStar,
     EnergyCore,
     EnergyShell,
     EnergyRibbon,
@@ -84,6 +87,9 @@ struct Shockwave {
     float maxRadius = 0.9F;
     // Normalised release power; feeds the transient bloom/exposure pulse.
     float strength = 1.0F;
+    // Circle-gesture ring: long lived, thick and bright on its own, so the star
+    // ring stays visible even in a low-bloom preset.
+    bool circle = false;
 };
 
 // Rotary field spawned by the circle gesture: a ring of the ambient star field
@@ -96,6 +102,9 @@ struct CircleVortex {
     float lifetimeSec = 0.95F;
     float ageSec = 0.0F;
     int direction = 1;
+    // World radius the stars are pulled onto; matches the drawn circle ring so the
+    // band and the ring read as one object.
+    float ringRadius = 0.78F;
 };
 
 struct BallGroup {
@@ -128,6 +137,8 @@ struct ParticleWorldStats {
     // 0..1 bloom boost while the two-palm bridge charges; both backends add it to
     // their bloom gain so the bridge pulses visibly.
     float prayerGlow = 0.0F;
+    // 0..1 flash envelope of the circle gesture trigger (decays in ~0.42 s).
+    float circleFlash = 0.0F;
     double sceneTimeSec = 0.0;
 };
 
