@@ -35,8 +35,8 @@ struct alignas(16) FrameConstants {
     float directionY = 0.0F;
     float bloomStrength = 0.0F;
     float padding0 = 0.0F;
-    float padding1 = 0.0F;
-    float padding2 = 0.0F;
+    float skyShiftX = 0.0F;
+    float skyShiftY = 0.0F;
     float exposureEv = 0.0F;
     float enhancementStrength = 0.0F;
     float cinematicStrength = 0.0F;
@@ -107,8 +107,8 @@ cbuffer FrameCB : register(b0) {
     float2 direction;
     float bloomStrength;
     float pad0;
-    float pad1;
-    float pad2;
+    float skyShiftX;
+    float skyShiftY;
     float exposureEv;
     float enhancementStrength;
     float cinematicStrength;
@@ -389,6 +389,39 @@ float3 gradeCamera(float3 value) {
     return value;
 }
 
+// Exact HLSL counterpart of look::skyDepthRgb (RGB order here, BGR in the
+// shared look table). Only pure-black camera pixels receive this faint field.
+float3 skyDepthColor(float2 uv) {
+    float aspect = viewport.x / viewport.y;
+    float x0 = (uv.x * 2.0 - 1.0) * aspect;
+    float y0 = uv.y * 2.0 - 1.0;
+    float sx = x0 - skyShiftX;
+    float sy = y0 - skyShiftY;
+    float bu = 0.9396926 * sx + 0.3420201 * sy;
+    float bv = -0.3420201 * sx + 0.9396926 * sy;
+    float band = exp(-3.20 * bv * bv) * exp(-0.42 * bu * bu);
+    float3 sky = float3(0.028, 0.013, 0.020) * band;
+    float dx1 = (sx + 0.72) / 0.95;
+    float dy1 = (sy + 0.34) / 0.68;
+    sky += float3(0.040, 0.028, 0.052) * exp(-(dx1 * dx1 + dy1 * dy1));
+    float dx2 = (sx - 0.62) / 0.80;
+    float dy2 = (sy - 0.22) / 0.58;
+    sky += float3(0.042, 0.022, 0.018) * exp(-(dx2 * dx2 + dy2 * dy2));
+    float dx3 = (sx - 0.04) / 1.30;
+    float dy3 = (sy + 0.06) / 1.00;
+    sky += float3(0.014, 0.008, 0.010) * exp(-(dx3 * dx3 + dy3 * dy3));
+    // Wide violet-to-cyan dust veil, RGB order (mirror of look::kDust*).
+    float dustEnvelope = exp(-0.55 * bv * bv) * exp(-0.10 * bu * bu);
+    float dustMix = smoothstep(-1.55, 1.55, bu);
+    float3 dustViolet = float3(0.026, 0.006, 0.033);
+    float3 dustCyan = float3(0.004, 0.028, 0.028);
+    sky += lerp(dustViolet, dustCyan, dustMix) * dustEnvelope;
+    float radius = sqrt(x0 * x0 + y0 * y0);
+    float s = saturate((radius - 0.55) / 0.95);
+    float vignette = 1.0 - 0.80 * s * s * (3.0 - 2.0 * s);
+    return sky * vignette;
+}
+
 float4 PSFinal(FullscreenOut input) : SV_TARGET {
     float2 texel = 1.0 / viewport;
     float3 rawCamera = Texture0.SampleLevel(LinearSampler, input.uv, 0).rgb;
@@ -423,6 +456,8 @@ float4 PSFinal(FullscreenOut input) : SV_TARGET {
         float normalizedRadius = length(input.uv * 2.0 - 1.0);
         camera *= 1.0 - cinematicStrength * 0.26 * smoothstep(0.34, 1.20, normalizedRadius) * visibility;
     }
+    float skyMask = step(rawCamera.r + rawCamera.g + rawCamera.b, 0.000001);
+    camera += skyDepthColor(input.uv) * skyMask * visibility;
     float3 foreground = ForegroundTexture.SampleLevel(LinearSampler, input.uv, 0).rgb;
     float3 background = BackgroundTexture.SampleLevel(LinearSampler, input.uv, 0).rgb * visibility;
     // Wide, low-weight multi-radius taps approximate the separable quarter /
@@ -477,10 +512,16 @@ float vectorLength(const cv::Vec3f& value) {
     return std::sqrt(std::max(0.0F, value.dot(value)));
 }
 
-Style styleFor(const Particle& particle, const ParticleWorldStats& worldStats) {
+Style styleFor(const Particle& particle, const ParticleWorldStats& worldStats,
+               float rotatedZ) {
     look::RoleStyle shared =
         look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
     look::applyFeedback(shared, {worldStats.freezeTone, worldStats.handFade});
+    if (particle.state == ParticleState::Ambient) {
+        look::applyAmbientDepth(shared.color, shared.energy, rotatedZ);
+    } else {
+        look::applyEnergyDepth(rotatedZ, shared.radiusScale, shared.energy);
+    }
     Style style;
     style.bgr = shared.color.vec();
     style.intensity = shared.energy;
@@ -860,13 +901,16 @@ struct D3D11Renderer::Impl {
 
     void updateConstants(float width, float height, float dx = 0.0F, float dy = 0.0F,
                          float bloomStrength = 0.0F, const VideoGrade* grade = nullptr,
-                         float impactPulse = 0.0F) {
+                         float impactPulse = 0.0F, float skyShiftX = 0.0F,
+                         float skyShiftY = 0.0F) {
         FrameConstants constants;
         constants.width = width;
         constants.height = height;
         constants.directionX = dx;
         constants.directionY = dy;
         constants.bloomStrength = bloomStrength;
+        constants.skyShiftX = skyShiftX;
+        constants.skyShiftY = skyShiftY;
         constants.impactPulse = std::clamp(impactPulse, 0.0F, 1.0F);
         if (grade != nullptr) {
             constants.exposureEv = grade->exposureEv;
@@ -968,21 +1012,29 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
 
     const float bokehRadiusLimit = sanitizeTuningValue(
         tuning.nearBokehRadiusPx, look::kAmbientBokehRadiusPx, 8.0F, 24.0F);
+    const look::ParallaxState& parallax = world.parallax();
+    const float parallaxPixels = width * look::kParallaxMaxOffset;
     for (int i = 0; i < active; ++i) {
         const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
-        const ProjectedPoint current = camera.project(particle.position, width, height);
+        ProjectedPoint current = camera.project(particle.position, width, height);
         if (!current.visible) continue;
-        const Style style = styleFor(particle, worldStats);
+        if (particle.state == ParticleState::Ambient) {
+            const float layerShift =
+                parallaxPixels * look::parallaxLayerWeight(particle.visualRole);
+            current.screen.x += parallax.x * layerShift;
+            current.screen.y += parallax.y * layerShift;
+        }
+        const float rotatedZ = camera.worldToCameraRotated(particle.position)[2];
+        const Style style = styleFor(particle, worldStats, rotatedZ);
         float radiusPx = particle.sizeWorld * focal / std::max(current.depth, 0.05F) * particleScale;
-        const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
-                                    ? bokehRadiusLimit * particleScale
-                                    : (particle.state == ParticleState::Ambient
-                                           ? look::kAmbientRadiusPx * particleScale
-                                           : 13.0F * particleScale);
+        const float maxRadius = particle.state == ParticleState::Ambient
+                                    ? look::ambientRadiusLimit(particle.visualRole,
+                                                               bokehRadiusLimit) *
+                                          particleScale
+                                    : 13.0F * particleScale;
         radiusPx = std::clamp(radiusPx * style.radiusScale, look::kMinSpriteRadiusPx,
                               std::max(look::kMinSpriteRadiusPx, maxRadius));
-        const bool behind = occlusionActive &&
-                            camera.worldToCameraRotated(particle.position)[2] < 0.0F;
+        const bool behind = occlusionActive && rotatedZ < 0.0F;
         const SpriteInstance sprite = makeSprite(current.screen.x, current.screen.y,
                                                  radiusPx, style.intensity, style.bgr);
         std::vector<SpriteInstance>& spriteTarget = particle.state == ParticleState::Ambient
@@ -992,11 +1044,19 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             spriteTarget.push_back(sprite);
         }
         if (particle.state == ParticleState::Ambient &&
-            particle.visualRole == ParticleVisualRole::AmbientStar) {
-            // Four-point flare, identical offsets/energies to the software path.
-            constexpr float kRayDistance[3]{1.25F, 2.05F, 2.95F};
-            constexpr float kRayRadius[3]{0.46F, 0.32F, 0.20F};
-            constexpr float kRayEnergy[3]{0.34F, 0.19F, 0.10F};
+            (particle.visualRole == ParticleVisualRole::AmbientBokeh ||
+             particle.visualRole == ParticleVisualRole::AmbientStar)) {
+            // Wide low-energy halo, then a four-point flare with offsets and
+            // energies from the shared look table, identical to the software path.
+            const float haloRadius = std::min(
+                look::kMaxSpriteRadiusPx,
+                std::max(look::kMinSpriteRadiusPx,
+                         radiusPx * look::kNearStarHaloRadiusScale));
+            if (spriteTarget.size() < static_cast<std::size_t>(kMaxParticleInstances)) {
+                spriteTarget.push_back(makeSprite(
+                    current.screen.x, current.screen.y, haloRadius,
+                    style.intensity * look::kNearStarHaloEnergy, style.bgr));
+            }
             for (int axis = 0; axis < 2; ++axis) {
                 for (int side = -1; side <= 1; side += 2) {
                     for (int step = 0; step < 3; ++step) {
@@ -1005,13 +1065,13 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                             break;
                         }
                         const float offset =
-                            radiusPx * kRayDistance[step] * static_cast<float>(side);
-                        const float spikeRadius = std::max(look::kMinSpriteRadiusPx,
-                                                           radiusPx * kRayRadius[step]);
+                            radiusPx * look::kNearStarRayDistance[step] * static_cast<float>(side);
+                        const float spikeRadius = std::max(
+                            look::kMinSpriteRadiusPx, radiusPx * look::kNearStarRayRadius[step]);
                         spriteTarget.push_back(makeSprite(
                             current.screen.x + (axis == 0 ? offset : 0.0F),
                             current.screen.y + (axis == 1 ? offset : 0.0F), spikeRadius,
-                            style.intensity * kRayEnergy[step], style.bgr));
+                            style.intensity * look::kNearStarRayEnergy[step], style.bgr));
                     }
                 }
             }
@@ -1076,12 +1136,26 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
             circleRing ? look::kCircleRingCoreColor : look::kShockwaveCoreColor;
         const look::Rgb haloColor =
             circleRing ? look::kCircleRingHaloColor : look::kShockwaveHaloColor;
-        // Two concentric bands: a bright narrow rim plus a wide dim skirt, the
-        // GPU counterpart of the three soft strokes used by the CPU renderer.
+        // Two concentric bands at slightly different depths: a bright narrow
+        // rim leads toward the camera while a wide dim skirt trails behind, the
+        // GPU counterpart of the CPU's three depth-offset strokes. Still exactly
+        // two instances per shockwave (core + halo).
+        const float shellOffset = circleRing
+                                      ? look::shockwaveShellOffset(progress, worldRadius) * 0.40F
+                                      : look::shockwaveShellOffset(progress, worldRadius);
+        const ProjectedPoint frontCenter =
+            camera.project({shockwave.center[0], shockwave.center[1],
+                            shockwave.center[2] + shellOffset},
+                           width, height);
+        const ProjectedPoint backCenter =
+            camera.project({shockwave.center[0], shockwave.center[1],
+                            shockwave.center[2] - shellOffset},
+                           width, height);
         RingInstance ring;
-        ring.centerX = center.screen.x;
-        ring.centerY = center.screen.y;
-        ring.radius = worldRadius * focal / center.depth;
+        ring.centerX = frontCenter.visible ? frontCenter.screen.x : center.screen.x;
+        ring.centerY = frontCenter.visible ? frontCenter.screen.y : center.screen.y;
+        ring.radius = worldRadius * focal /
+                      std::max(0.05F, frontCenter.visible ? frontCenter.depth : center.depth);
         ring.phase = shockwave.ageSec * 3.7F + shockwave.center[0];
         ring.width = circleRing ? 5.0F : 2.4F;
         ring.energy = fade * ringEnergy * ringGain;
@@ -1090,6 +1164,10 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         ring.blue = coreColor.b;
         if (rings.size() < static_cast<std::size_t>(kMaxRingInstances)) rings.push_back(ring);
         RingInstance halo = ring;
+        halo.centerX = backCenter.visible ? backCenter.screen.x : center.screen.x;
+        halo.centerY = backCenter.visible ? backCenter.screen.y : center.screen.y;
+        halo.radius = worldRadius * focal /
+                      std::max(0.05F, backCenter.visible ? backCenter.depth : center.depth);
         halo.width = circleRing ? 16.0F : 9.0F;
         halo.energy = fade * (circleRing ? look::kCircleRingEnergy * 0.46F
                                          : look::kShockwaveHaloEnergy) *
@@ -1241,7 +1319,9 @@ bool D3D11Renderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                            !bloomSourcesEmpty && tuning.bloomStrength > 0.002F
                                ? tuning.bloomStrength
                                : 0.0F,
-                           &videoGrade, worldStats.impactPulse);
+                           &videoGrade, worldStats.impactPulse,
+                           camera.yawRad * look::kSkyParallax,
+                           camera.pitchRad * look::kSkyParallax);
     D3D11_VIEWPORT fullViewport{};
     fullViewport.Width = static_cast<float>(width);
     fullViewport.Height = static_cast<float>(height);

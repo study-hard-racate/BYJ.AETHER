@@ -352,6 +352,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(aether_fling_rate_replay_tests PRIVATE aether_vision)
     add_test(NAME aether_fling_rate_replay COMMAND aether_fling_rate_replay_tests)
+
+    add_executable(aether_sky_depth_tests
+        tests/sky_depth_tests.cpp
+    )
+    target_link_libraries(aether_sky_depth_tests PRIVATE aether_vision)
+    add_test(NAME aether_sky_depth COMMAND aether_sky_depth_tests)
 endif()
 
 # Qt Creator's default NMake/JOM generator on localized MSVC installations can
@@ -375,7 +381,8 @@ if(CMAKE_GENERATOR STREQUAL "NMake Makefiles JOM")
             aether_visual_settings_tests
             aether_fling_rate_replay_tests aether_local_grab_tests
             aether_video_enhancement_tests aether_d3d11_backend_tests
-            aether_video_enhancement_benchmark aether_gpu_renderer_benchmark)
+            aether_video_enhancement_benchmark aether_gpu_renderer_benchmark
+            aether_sky_depth_tests)
         if(NOT TARGET ${aether_target})
             continue()
         endif()

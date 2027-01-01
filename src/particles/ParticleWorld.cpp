@@ -81,36 +81,37 @@ void ParticleWorld::initializeParticle(Particle& particle, bool randomizeHome) {
     particle.driftAmplitude = 0.025F + random01() * 0.075F;
     particle.twinklePhase = random01() * kTwoPi;
     particle.ribbonPhase = particle.twinklePhase * 1.6180339F;
-    // Three ambient depths: far dust, a mid mist veil and a sparse near-bokeh
-    // layer. Each layer owns its own depth band so the idle scene has parallax
-    // instead of one flat plane of dots.
+    // Three depth layers of stars, each in its own z band so the idle sky has
+    // parallax: a dense small dim far layer, a mid layer, and a sparse large
+    // near layer that carries the cross flare and soft halo. Every branch draws
+    // exactly one random01() for the depth band, keeping the RNG sequence fixed.
     const float rolePick = particle.twinklePhase / kTwoPi;
-    if (rolePick < 0.50F) {
-        const float local = rolePick / 0.50F;
+    if (rolePick < 0.63F) {
+        const float local = rolePick / 0.63F;
         particle.visualRole = ParticleVisualRole::AmbientDust;
-        particle.baseBrightness = 0.30F + 0.30F * local;
-        particle.sizeWorld = 0.0045F + 0.0040F * local;
-        particle.ambientHome[2] = -0.95F + 0.55F * random01();
-    } else if (rolePick < 0.85F) {
-        const float local = (rolePick - 0.50F) / 0.35F;
+        particle.baseBrightness = 0.22F + 0.20F * local;
+        particle.sizeWorld = 0.0035F + 0.0030F * local;
+        particle.ambientHome[2] = -0.95F + 0.53F * random01();
+    } else if (rolePick < 0.955F) {
+        const float local = (rolePick - 0.63F) / 0.325F;
         particle.visualRole = ParticleVisualRole::AmbientMist;
-        particle.baseBrightness = 0.09F + 0.09F * local;
-        particle.sizeWorld = 0.016F + 0.016F * local;
-        particle.ambientHome[2] = -0.45F + 0.85F * random01();
-    } else if (rolePick < 0.972F) {
-        const float local = (rolePick - 0.85F) / 0.122F;
+        particle.baseBrightness = 0.45F + 0.25F * local;
+        particle.sizeWorld = 0.0080F + 0.0060F * local;
+        particle.ambientHome[2] = -0.42F + 0.74F * random01();
+    } else if (rolePick < 0.985F) {
+        const float local = (rolePick - 0.955F) / 0.030F;
         particle.visualRole = ParticleVisualRole::AmbientBokeh;
-        particle.baseBrightness = 0.20F + 0.16F * local;
-        particle.sizeWorld = 0.040F + 0.032F * local;
-        particle.ambientHome[2] = 0.30F + 0.65F * random01();
+        particle.baseBrightness = 0.55F + 0.25F * local;
+        particle.sizeWorld = 0.024F + 0.014F * local;
+        particle.ambientHome[2] = 0.32F + 0.63F * random01();
     } else {
-        // Sparse bright stars: the top of the brightness hierarchy, drawn with a
-        // four-point flare by both backends.
-        const float local = (rolePick - 0.972F) / 0.028F;
+        // Sparse brightest near stars: the top of the brightness hierarchy,
+        // drawn with a four-point cross flare and soft halo by both backends.
+        const float local = (rolePick - 0.985F) / 0.015F;
         particle.visualRole = ParticleVisualRole::AmbientStar;
         particle.baseBrightness = 0.80F + 0.20F * local;
-        particle.sizeWorld = 0.0090F + 0.0050F * local;
-        particle.ambientHome[2] = -0.20F + 1.00F * random01();
+        particle.sizeWorld = 0.012F + 0.006F * local;
+        particle.ambientHome[2] = 0.40F + 0.55F * random01();
     }
     particle.brightness = particle.baseBrightness;
     particle.hasSavedVelocity = false;
@@ -600,6 +601,16 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
         particle.ambientHome[2] + std::sin(t * 0.83F + particle.driftPhaseZ) *
                                       particle.driftAmplitude * 1.20F,
     };
+    // Near stars add a very slow, tiny sway on top of the ambient drift so the
+    // closest layer feels like it floats in front of the deeper sky.
+    const bool nearStar = particle.visualRole == ParticleVisualRole::AmbientBokeh ||
+                          particle.visualRole == ParticleVisualRole::AmbientStar;
+    if (nearStar) {
+        const float slowT = static_cast<float>(sceneTime_) * look::kNearDriftRate;
+        particle.position[0] += std::sin(slowT + particle.driftPhaseZ) * look::kNearDriftAmplitude;
+        particle.position[1] += std::cos(slowT * 0.81F + particle.driftPhaseX) *
+                                look::kNearDriftAmplitude * 0.72F;
+    }
     particle.velocity = {0.0F, 0.0F, 0.0F};
     float vortexBand = 0.0F;
     float vortexRemaining = 0.0F;
@@ -631,10 +642,11 @@ void ParticleWorld::updateAmbient(Particle& particle, float dt) {
             }
         }
     }
-    const float twinkle = 0.72F + 0.28F * std::sin(
-                                            static_cast<float>(sceneTime_) * 1.8F +
-                                            particle.twinklePhase);
-    particle.brightness = particle.baseBrightness * (0.62F + 0.38F * twinkle);
+    // Slow, small-amplitude breathing with a per-star random phase. Kept gentle
+    // so the field never strobes; the vortex ring still boosts brightness below.
+    particle.brightness = particle.baseBrightness *
+                          look::ambientBreath(static_cast<float>(sceneTime_),
+                                              particle.twinklePhase, particle.visualRole);
     if (vortexBand > 0.0F && vortexRemaining > 0.0F) {
         // The ring reads through the particles themselves: a hard brightness bump
         // plus bloom, so the star ring is unmistakable on a black sky.
@@ -711,11 +723,27 @@ void ParticleWorld::stepFixed(float dt) {
     }
 }
 
+void ParticleWorld::updateParallax(float dt) {
+    float handVelX = 0.0F;
+    float handVelY = 0.0F;
+    if (palmTargetActive_ && parallax_.hasPalm && dt > 1.0e-5F) {
+        handVelX = (palmTargetWorld_[0] - parallax_.lastPalm[0]) / dt;
+        handVelY = (palmTargetWorld_[1] - parallax_.lastPalm[1]) / dt;
+    }
+    parallax_.lastPalm = palmTargetWorld_;
+    parallax_.hasPalm = palmTargetActive_;
+    look::updateParallax(parallax_, dt, handVelX, handVelY,
+                         camera_.yawRad, camera_.pitchRad, frozen_);
+}
+
 void ParticleWorld::advance(double realDeltaSeconds) {
     const double clampedDelta = std::clamp(realDeltaSeconds, 0.0, 0.12);
     // Feedback envelopes keep running while frozen so "solidifying" and "hand
     // lost" both read without a single UI element.
     const float deltaSec = static_cast<float>(clampedDelta);
+    // Visual parallax runs every frame, including while frozen, so pinch-drag
+    // view orbit still steers the star layers while the particles are still.
+    updateParallax(deltaSec);
     if (frozen_) {
         freezeTone_ = std::min(1.0F, freezeTone_ + deltaSec / 0.30F);
     } else {

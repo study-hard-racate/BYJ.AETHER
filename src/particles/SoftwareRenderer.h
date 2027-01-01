@@ -6,6 +6,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <array>
 #include <vector>
 
 namespace aether::particles {
@@ -70,9 +71,14 @@ private:
     // Row-band parallel clears and composite: the two full-frame passes that
     // dominate the software frame budget while gathering.
     void clearEmissionBuffers(bool includeBloom) const;
+    void prepareSkyField(int width, int height, float shiftX, float shiftY) const;
+    void skyPixel(int x, int y, float& sky0, float& sky1, float& sky2) const;
+    void applySkyBackdrop(cv::Mat& bgrImage, float shiftX, float shiftY,
+                          const cv::Mat* personAlpha, bool pureBlackSky) const;
     void compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
                         bool backgroundBloom, const cv::Mat* personAlpha,
-                        float impactPulse) const;
+                        float impactPulse, float skyShiftX, float skyShiftY,
+                        bool pureBlackSky) const;
 
     std::vector<Sprite> sprites_;
     std::vector<Sprite> shellSprites_;
@@ -96,6 +102,23 @@ private:
     mutable cv::Mat bloomHaze_;
     mutable cv::Mat bloomHazeQuarter_;
     mutable cv::Mat bloomHalfGlow_;
+    // Separable tables and exp/vignette LUTs for the pure-black sky field.
+    mutable std::vector<float> skyBandBuX_;
+    mutable std::vector<float> skyBandBvX_;
+    mutable std::vector<float> skyBandBuY_;
+    mutable std::vector<float> skyBandBvY_;
+    mutable std::vector<float> skyVignetteX2_;
+    mutable std::vector<float> skyVignetteY2_;
+    mutable std::array<std::vector<float>, look::kSkyLobeCount> skyLobeX_;
+    mutable std::array<std::vector<float>, look::kSkyLobeCount> skyLobeY_;
+    mutable std::array<float, 1024> skyExpLut_{};
+    mutable std::array<float, 1024> skyVignetteLut_{};
+    // Full-resolution sky field cached by size and camera parallax: yaw/pitch
+    // are idle on most frames, so the analytic field is rebuilt only when the
+    // camera actually orbits.
+    mutable cv::Mat skyField_;
+    mutable float skyCachedShiftX_ = 1.0e9F;
+    mutable float skyCachedShiftY_ = 1.0e9F;
     mutable bool bloomProfiling_ = false;
     mutable BloomProfile bloomProfile_;
 };

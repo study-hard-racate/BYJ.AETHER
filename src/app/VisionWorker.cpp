@@ -1046,6 +1046,10 @@ void VisionWorker::run() {
             failureStage = QStringLiteral("particle interaction");
             interaction.nudgeOrbit(orbitYaw, orbitPitch, gestureState);
             interaction.update(gestureState, frameDelta, frame.cols, frame.rows);
+            // Visual sync only: the controller drives a local Camera3D, so copy
+            // its orbit pose into the world the renderers project from. Gesture
+            // detection and state transitions are untouched.
+            particleWorld.setCamera(camera);
             const interaction::InteractionStatus interactionStatus = interaction.status();
 
             const cv::Vec3f palmTargetWorld = camera.unprojectToPlaneZ(

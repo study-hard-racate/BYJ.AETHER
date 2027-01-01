@@ -3,6 +3,7 @@
 #include "gesture/GestureTypes.h"
 #include "particles/Camera3D.h"
 #include "particles/LocalGrabField.h"
+#include "particles/NebulaLook.h"
 #include "particles/ParticleTypes.h"
 
 #include <opencv2/core.hpp>
@@ -59,12 +60,14 @@ public:
     ParticleWorldStats stats() const;
     float fixedStepSeconds() const { return fixedStep_; }
     const Camera3D& camera() const { return camera_; }
+    const look::ParallaxState& parallax() const { return parallax_; }
 
 private:
     float random01();
     cv::Vec3f randomUnitVector();
     void initializeParticle(Particle& particle, bool randomizeHome);
     void updateAmbient(Particle& particle, float dt);
+    void updateParallax(float dt);
     void startGather(const cv::Vec3f& target);
     void releaseBall(GatherRelease release, const cv::Vec3f& launchDirection, float strength);
     void updateGathering(float dt);
@@ -100,6 +103,9 @@ private:
     float freezeTone_ = 0.0F;
     float handFade_ = 0.0F;
     CircleVortex vortex_;
+    // Visual-only damped parallax for the three star depth layers. Driven from
+    // hand motion and camera orbit in advance(), never touches particle physics.
+    look::ParallaxState parallax_;
     // Full-screen flash envelope fired by the circle gesture (0..1, decays fast).
     float circleFlash_ = 0.0F;
     bool palmTargetActive_ = false;

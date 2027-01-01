@@ -16,6 +16,7 @@ namespace {
 constexpr float kTwoPi = 6.28318530717958647692F;
 constexpr float kPi = 3.14159265358979323846F;
 constexpr float kMaxEmission = 8.0F;
+constexpr float kVignetteLutScale = 1023.0F / 4.5F;
 
 using ProfClock = std::chrono::steady_clock;
 
@@ -254,27 +255,34 @@ void SoftwareRenderer::drawStarFlare(cv::Mat& image, const Particle& particle,
                                      const cv::Point2f& screen, float radiusPx,
                                      const look::RoleStyle& style, float ambientGain,
                                      const cv::Mat* personAlpha) const {
-    if (particle.visualRole != ParticleVisualRole::AmbientStar) {
+    if (particle.visualRole != ParticleVisualRole::AmbientBokeh &&
+        particle.visualRole != ParticleVisualRole::AmbientStar) {
         return;
     }
-    // Three dots per ray, shrinking outward, so the sparkle reads as a cross
-    // instead of four floating dots. Offsets and energies are mirrored by the
-    // D3D11 instance builder.
-    constexpr float kRayDistance[3]{1.25F, 2.05F, 2.95F};
-    constexpr float kRayRadius[3]{0.46F, 0.32F, 0.20F};
-    constexpr float kRayEnergy[3]{0.34F, 0.19F, 0.10F};
     const cv::Vec3f color = style.color.vec();
+    // A wide, low-energy halo gives the near star a soft glow without a bloom
+    // pass. Mirrored by the D3D11 instance builder.
+    const float haloRadius = std::min(
+        look::kMaxSpriteRadiusPx,
+        std::max(look::kMinSpriteRadiusPx, radiusPx * look::kNearStarHaloRadiusScale));
+    addAmbientSprite(image, screen.x, screen.y, selectSprite(haloRadius), color,
+                     style.energy * ambientGain * look::kNearStarHaloEnergy, personAlpha);
+    // Three dots per ray, shrinking outward, so the sparkle reads as a cross
+    // instead of four floating dots. Offsets and energies come from the shared
+    // look table so both backends draw the same flare.
     for (int axis = 0; axis < 2; ++axis) {
         for (int side = -1; side <= 1; side += 2) {
             for (int step = 0; step < 3; ++step) {
-                const float offset = radiusPx * kRayDistance[step] * static_cast<float>(side);
-                const float spikeRadius =
-                    std::max(look::kMinSpriteRadiusPx, radiusPx * kRayRadius[step]);
+                const float offset =
+                    radiusPx * look::kNearStarRayDistance[step] * static_cast<float>(side);
+                const float spikeRadius = std::max(
+                    look::kMinSpriteRadiusPx, radiusPx * look::kNearStarRayRadius[step]);
                 addAmbientSprite(image,
                                  screen.x + (axis == 0 ? offset : 0.0F),
                                  screen.y + (axis == 1 ? offset : 0.0F),
                                  selectSprite(spikeRadius), color,
-                                 style.energy * ambientGain * kRayEnergy[step], personAlpha);
+                                 style.energy * ambientGain * look::kNearStarRayEnergy[step],
+                                 personAlpha);
             }
         }
     }
@@ -425,7 +433,18 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
                                    circleRing ? 15.0F : 8.0F};
         const float strokeAlpha[3]{1.0F, circleRing ? 0.62F : 0.42F,
                                    circleRing ? 0.34F : 0.17F};
-        const float radiusPx = radius * focal / center.depth;
+        // Thin core stroke leads toward the camera, wide halo trails behind:
+        // a shallow expanding shell instead of a flat ring.
+        const float shellOffset = circleRing
+                                      ? look::shockwaveShellOffset(progress, radius) * 0.40F
+                                      : look::shockwaveShellOffset(progress, radius);
+        const float strokeBias[3]{1.0F, 0.0F, -1.0F};
+        const float frontCenterZ = shockwave.center[2] + shellOffset;
+        const ProjectedPoint frontCenter = camera.project(
+            {shockwave.center[0], shockwave.center[1], frontCenterZ},
+            foreground.cols, foreground.rows);
+        const float radiusPx =
+            radius * focal / std::max(0.05F, std::min(center.depth, frontCenter.depth));
         // Only the annulus is touched: the mask, the max-blend and the pixel
         // list all live inside this ROI instead of the whole frame.
         const int padding = static_cast<int>(std::ceil(strokeWidth[2] * 0.5F)) + 3;
@@ -448,12 +467,15 @@ int SoftwareRenderer::drawShockwaves(cv::Mat& foreground, cv::Mat& background,
             std::vector<cv::Point> points;
             points.reserve(49);
             const float strokeRadius = radius * (1.0F + 0.012F * (strokeWidth[stroke] - 1.0F));
+            // Strokes at different depths give the expanding wave a front-to-back
+            // shell: near strokes project slightly wider, far strokes tighter.
+            const float strokeZ = shockwave.center[2] + shellOffset * strokeBias[stroke];
             for (int i = 0; i <= 48; ++i) {
                 const float angle = kTwoPi * static_cast<float>(i) / 48.0F;
                 const cv::Vec3f worldPoint{
                     shockwave.center[0] + std::cos(angle) * strokeRadius,
                     shockwave.center[1] + std::sin(angle) * strokeRadius,
-                    shockwave.center[2],
+                    strokeZ,
                 };
                 const ProjectedPoint projected = camera.project(worldPoint, foreground.cols,
                                                                  foreground.rows);
@@ -533,10 +555,160 @@ void SoftwareRenderer::clearEmissionBuffers(bool includeBloom) const {
     });
 }
 
+void SoftwareRenderer::prepareSkyField(int width, int height,
+                                       float shiftX, float shiftY) const {
+    if (skyField_.cols == width && skyField_.rows == height && skyField_.type() == CV_32FC3 &&
+        skyCachedShiftX_ == shiftX && skyCachedShiftY_ == shiftY) {
+        return;
+    }
+    skyCachedShiftX_ = shiftX;
+    skyCachedShiftY_ = shiftY;
+    skyField_.create(height, width, CV_32FC3);
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    skyBandBuX_.resize(static_cast<std::size_t>(width));
+    skyBandBvX_.resize(static_cast<std::size_t>(width));
+    skyVignetteX2_.resize(static_cast<std::size_t>(width));
+    for (std::size_t i = 0; i < look::kSkyLobeCount; ++i) {
+        skyLobeX_[i].resize(static_cast<std::size_t>(width));
+    }
+    for (int x = 0; x < width; ++x) {
+        const float x0 = ((static_cast<float>(x) + 0.5F) / static_cast<float>(width) *
+                          2.0F - 1.0F) * aspect;
+        const float sx = x0 - shiftX;
+        skyBandBuX_[static_cast<std::size_t>(x)] = look::kSkyBandCos * sx;
+        skyBandBvX_[static_cast<std::size_t>(x)] = look::kSkyBandSin * sx;
+        skyVignetteX2_[static_cast<std::size_t>(x)] = x0 * x0;
+        for (std::size_t i = 0; i < look::kSkyLobeCount; ++i) {
+            const float dx = (sx - look::kSkyLobes[i].centerX) / look::kSkyLobes[i].radiusX;
+            skyLobeX_[i][static_cast<std::size_t>(x)] = std::exp(-dx * dx);
+        }
+    }
+    skyBandBuY_.resize(static_cast<std::size_t>(height));
+    skyBandBvY_.resize(static_cast<std::size_t>(height));
+    skyVignetteY2_.resize(static_cast<std::size_t>(height));
+    for (std::size_t i = 0; i < look::kSkyLobeCount; ++i) {
+        skyLobeY_[i].resize(static_cast<std::size_t>(height));
+    }
+    for (int y = 0; y < height; ++y) {
+        const float y0 = (static_cast<float>(y) + 0.5F) / static_cast<float>(height) *
+                         2.0F - 1.0F;
+        const float sy = y0 - shiftY;
+        skyBandBuY_[static_cast<std::size_t>(y)] = -look::kSkyBandSin * sy;
+        skyBandBvY_[static_cast<std::size_t>(y)] = look::kSkyBandCos * sy;
+        skyVignetteY2_[static_cast<std::size_t>(y)] = y0 * y0;
+        for (std::size_t i = 0; i < look::kSkyLobeCount; ++i) {
+            const float dy = (sy - look::kSkyLobes[i].centerY) / look::kSkyLobes[i].radiusY;
+            skyLobeY_[i][static_cast<std::size_t>(y)] = std::exp(-dy * dy);
+        }
+    }
+    for (std::size_t i = 0; i < skyExpLut_.size(); ++i) {
+        skyExpLut_[i] = std::exp(-static_cast<float>(i) / 64.0F);
+    }
+    constexpr float kMaxRadiusSquared = 4.5F;
+    const float lutScale = static_cast<float>(skyVignetteLut_.size() - 1) / kMaxRadiusSquared;
+    for (std::size_t i = 0; i < skyVignetteLut_.size(); ++i) {
+        skyVignetteLut_[i] =
+            look::skyVignetteFromRadius2(static_cast<float>(i) / lutScale);
+    }
+    cv::parallel_for_(cv::Range(0, height), [&](const cv::Range& range) {
+        for (int y = range.start; y < range.end; ++y) {
+            float* row = skyField_.ptr<float>(y);
+            for (int x = 0; x < width; ++x) {
+                float sky0 = 0.0F;
+                float sky1 = 0.0F;
+                float sky2 = 0.0F;
+                skyPixel(x, y, sky0, sky1, sky2);
+                const int offset = x * 3;
+                row[offset] = sky0;
+                row[offset + 1] = sky1;
+                row[offset + 2] = sky2;
+            }
+        }
+    });
+}
+
+void SoftwareRenderer::skyPixel(int x, int y,
+                                float& sky0, float& sky1, float& sky2) const {
+    const std::size_t xi = static_cast<std::size_t>(x);
+    const std::size_t yi = static_cast<std::size_t>(y);
+    const float bu = skyBandBuX_[xi] + skyBandBuY_[yi];
+    const float bv = skyBandBvX_[xi] + skyBandBvY_[yi];
+    const int bandIndex = std::clamp(
+        static_cast<int>((look::kSkyBandAcrossFalloff * bv * bv +
+                          look::kSkyBandAlongFalloff * bu * bu) * 64.0F),
+        0, 1023);
+    const float band = skyExpLut_[static_cast<std::size_t>(bandIndex)];
+    const int vignetteIndex = std::clamp(
+        static_cast<int>((skyVignetteX2_[xi] + skyVignetteY2_[yi]) * kVignetteLutScale),
+        0, 1023);
+    const float vignette = skyVignetteLut_[static_cast<std::size_t>(vignetteIndex)];
+    sky0 = look::kSkyBandColor.b * band;
+    sky1 = look::kSkyBandColor.g * band;
+    sky2 = look::kSkyBandColor.r * band;
+    for (std::size_t i = 0; i < look::kSkyLobeCount; ++i) {
+        const float weight = skyLobeX_[i][xi] * skyLobeY_[i][yi];
+        sky0 += look::kSkyLobes[i].color.b * weight;
+        sky1 += look::kSkyLobes[i].color.g * weight;
+        sky2 += look::kSkyLobes[i].color.r * weight;
+    }
+    const int dustIndex = std::clamp(
+        static_cast<int>((look::kDustAcrossFalloff * bv * bv +
+                          look::kDustAlongFalloff * bu * bu) * 64.0F),
+        0, 1023);
+    const float dustEnvelope = skyExpLut_[static_cast<std::size_t>(dustIndex)];
+    const float dustMix = look::skySmoothStep(-look::kDustGradientHalf,
+                                              look::kDustGradientHalf, bu);
+    sky0 += (look::kDustViolet.b + (look::kDustCyan.b - look::kDustViolet.b) * dustMix) *
+            dustEnvelope;
+    sky1 += (look::kDustViolet.g + (look::kDustCyan.g - look::kDustViolet.g) * dustMix) *
+            dustEnvelope;
+    sky2 += (look::kDustViolet.r + (look::kDustCyan.r - look::kDustViolet.r) * dustMix) *
+            dustEnvelope;
+    sky0 *= vignette;
+    sky1 *= vignette;
+    sky2 *= vignette;
+}
+
+void SoftwareRenderer::applySkyBackdrop(cv::Mat& bgrImage, float shiftX, float shiftY,
+                                        const cv::Mat* personAlpha, bool pureBlackSky) const {
+    if (!pureBlackSky || bgrImage.empty() || bgrImage.type() != CV_8UC3) {
+        return;
+    }
+    prepareSkyField(bgrImage.cols, bgrImage.rows, shiftX, shiftY);
+    cv::parallel_for_(cv::Range(0, bgrImage.rows), [&](const cv::Range& range) {
+        for (int y = range.start; y < range.end; ++y) {
+            const float* maskRow = personAlpha != nullptr ? personAlpha->ptr<float>(y) : nullptr;
+            const float* skyRow = skyField_.ptr<float>(y);
+            unsigned char* row = bgrImage.ptr<unsigned char>(y);
+            for (int x = 0; x < bgrImage.cols; ++x) {
+                const int offset = x * 3;
+                if ((row[offset] | row[offset + 1] | row[offset + 2]) != 0) {
+                    continue;
+                }
+                const float visibility = maskRow != nullptr ? 1.0F - maskRow[x] : 1.0F;
+                if (visibility <= 0.001F) {
+                    continue;
+                }
+                row[offset] = static_cast<unsigned char>(
+                    std::min(255.0F, skyRow[offset] * 255.0F * visibility + 0.5F));
+                row[offset + 1] = static_cast<unsigned char>(
+                    std::min(255.0F, skyRow[offset + 1] * 255.0F * visibility + 0.5F));
+                row[offset + 2] = static_cast<unsigned char>(
+                    std::min(255.0F, skyRow[offset + 2] * 255.0F * visibility + 0.5F));
+            }
+        }
+    });
+}
+
 void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
                                       bool backgroundBloom, const cv::Mat* personAlpha,
-                                      float impactPulse) const {
+                                      float impactPulse, float skyShiftX, float skyShiftY,
+                                      bool pureBlackSky) const {
     const float inverse255 = 1.0F / 255.0F;
+    const bool skyEnabled = pureBlackSky;
+    if (skyEnabled) {
+        prepareSkyField(bgrImage.cols, bgrImage.rows, skyShiftX, skyShiftY);
+    }
     // A short exposure lift on top of the bloom pulse: both backends apply the
     // same curve so a burst matches across CPU and GPU.
     const float pulseGain = 1.0F + 0.12F * impactPulse;
@@ -553,6 +725,7 @@ void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
         for (int y = range.start; y < range.end; ++y) {
             const float* fgEmission = foregroundBuffer_.ptr<float>(y);
             const float* bgEmission = backgroundBuffer_.ptr<float>(y);
+            const float* skyRow = skyEnabled ? skyField_.ptr<float>(y) : nullptr;
             const float* fgBloom = foregroundBloom ? foregroundGlow_.ptr<float>(y) : nullptr;
             const float* bgBloom = backgroundBloom ? backgroundGlow_.ptr<float>(y) : nullptr;
             const float* maskRow = personAlpha != nullptr ? personAlpha->ptr<float>(y) : nullptr;
@@ -560,6 +733,16 @@ void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
             for (int x = 0; x < bgrImage.cols; ++x) {
                 const float backgroundVisibility = maskRow != nullptr ? 1.0F - maskRow[x] : 1.0F;
                 const int offset = x * 3;
+                float sky0 = 0.0F;
+                float sky1 = 0.0F;
+                float sky2 = 0.0F;
+                if (skyEnabled &&
+                    (cameraAndOutputRow[offset] | cameraAndOutputRow[offset + 1] |
+                     cameraAndOutputRow[offset + 2]) == 0) {
+                    sky0 = skyRow[offset] * backgroundVisibility;
+                    sky1 = skyRow[offset + 1] * backgroundVisibility;
+                    sky2 = skyRow[offset + 2] * backgroundVisibility;
+                }
                 const float fg0 = fgEmission[offset] +
                                   (fgBloom != nullptr ? fgBloom[offset] : 0.0F);
                 const float fg1 = fgEmission[offset + 1] +
@@ -577,13 +760,13 @@ void SoftwareRenderer::compositeFrame(cv::Mat& bgrImage, bool foregroundBloom,
                                   backgroundVisibility;
                 const float value0 =
                     static_cast<float>(cameraAndOutputRow[offset]) * inverse255 +
-                    (fg0 + bg0) * look::kCompositeGain;
+                    sky0 + (fg0 + bg0) * look::kCompositeGain;
                 const float value1 =
                     static_cast<float>(cameraAndOutputRow[offset + 1]) * inverse255 +
-                    (fg1 + bg1) * look::kCompositeGain;
+                    sky1 + (fg1 + bg1) * look::kCompositeGain;
                 const float value2 =
                     static_cast<float>(cameraAndOutputRow[offset + 2]) * inverse255 +
-                    (fg2 + bg2) * look::kCompositeGain;
+                    sky2 + (fg2 + bg2) * look::kCompositeGain;
                 // Tone-map the maximum channel and scale RGB uniformly.
                 // Independent per-channel shoulders bleach a warm core to white.
                 const float peak = std::max({value0, value1, value2});
@@ -630,24 +813,35 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     const float bokehRadiusLimit = sanitizeTuningValue(
         tuning.nearBokehRadiusPx, look::kAmbientBokehRadiusPx, 8.0F, 24.0F);
     if (!shockwaveActive && worldStats.ambientCount == world.activeParticleCount()) {
+        applySkyBackdrop(bgrImage, camera.yawRad * look::kSkyParallax,
+                         camera.pitchRad * look::kSkyParallax,
+                         occlusionActive ? &personAlpha : nullptr,
+                         tuning.pureBlackBackground);
         const float particleScale = std::clamp(tuning.particleSizeScale, 0.45F, 1.80F);
         const float ambientGain = look::kCompositeGain * 255.0F;
+        const look::ParallaxState& parallax = world.parallax();
+        const float parallaxPixels = bgrImage.cols * look::kParallaxMaxOffset;
         for (int i = 0; i < world.activeParticleCount(); ++i) {
             const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
-            const ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
-                                                           bgrImage.rows);
+            ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
+                                                    bgrImage.rows);
             if (!current.visible) {
                 continue;
             }
-            const look::RoleStyle style =
+            // Reverse depth-weighted parallax: near stars drift more than far
+            // ones, and occlusion depth (rotatedZ) is never altered.
+            const float layerShift = parallaxPixels * look::parallaxLayerWeight(particle.visualRole);
+            current.screen.x += parallax.x * layerShift;
+            current.screen.y += parallax.y * layerShift;
+            look::RoleStyle style =
                 look::roleStyle(particle.visualRole, particle.brightness, 0.0F);
-            const bool behind = occlusionActive &&
-                                camera.worldToCameraRotated(particle.position)[2] < 0.0F;
-            // Near bokeh is allowed to grow into a wide light spot; far dust and
-            // mist stay small so the three depths read as separate planes.
-            const float maxRadius = particle.visualRole == ParticleVisualRole::AmbientBokeh
-                                        ? bokehRadiusLimit * particleScale
-                                        : look::kAmbientRadiusPx * particleScale;
+            const float rotatedZ = camera.worldToCameraRotated(particle.position)[2];
+            const bool behind = occlusionActive && rotatedZ < 0.0F;
+            look::applyAmbientDepth(style.color, style.energy, rotatedZ);
+            // Each depth layer has its own radius cap so far, mid and near stars
+            // read as separate planes regardless of size slider.
+            const float maxRadius =
+                look::ambientRadiusLimit(particle.visualRole, bokehRadiusLimit) * particleScale;
             float radiusPx = particle.sizeWorld * focal / current.depth * particleScale;
             radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
                                   std::max(look::kMinSpriteRadiusPx, maxRadius));
@@ -739,12 +933,20 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         }
     };
 
+    const look::ParallaxState& parallax = world.parallax();
+    const float parallaxPixels = bgrImage.cols * look::kParallaxMaxOffset;
     for (int i = 0; i < world.activeParticleCount(); ++i) {
         const Particle& particle = world.particles()[static_cast<std::size_t>(i)];
-        const ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
-                                                       bgrImage.rows);
+        ProjectedPoint current = camera.project(particle.position, bgrImage.cols,
+                                                bgrImage.rows);
         if (!current.visible) {
             continue;
+        }
+        if (particle.state == ParticleState::Ambient) {
+            const float layerShift =
+                parallaxPixels * look::parallaxLayerWeight(particle.visualRole);
+            current.screen.x += parallax.x * layerShift;
+            current.screen.y += parallax.y * layerShift;
         }
 
         // Colours are BGR emission weights shared with the D3D11 backend. Cool
@@ -753,6 +955,12 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
         look::RoleStyle style =
             look::roleStyle(particle.visualRole, particle.brightness, worldStats.charge);
         look::applyFeedback(style, {worldStats.freezeTone, worldStats.handFade});
+        const float rotatedZ = camera.worldToCameraRotated(particle.position)[2];
+        if (particle.state == ParticleState::Ambient) {
+            look::applyAmbientDepth(style.color, style.energy, rotatedZ);
+        } else {
+            look::applyEnergyDepth(rotatedZ, style.radiusScale, style.energy);
+        }
         const cv::Vec3f color = style.color.vec();
         float intensity = style.energy;
         float radiusPx = particle.sizeWorld * focal / current.depth * particleScale *
@@ -776,8 +984,7 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
                                     : 13.0F;
         radiusPx = std::clamp(radiusPx, look::kMinSpriteRadiusPx,
                               std::max(look::kMinSpriteRadiusPx, maxRadius * particleScale));
-        const bool behind = occlusionActive &&
-                            camera.worldToCameraRotated(particle.position)[2] < 0.0F;
+        const bool behind = occlusionActive && rotatedZ < 0.0F;
         cv::Mat& layer = behind ? background : foreground;
         if (style.emissive) {
             (behind ? backgroundBloomSource : foregroundBloomSource) = true;
@@ -815,7 +1022,10 @@ void SoftwareRenderer::render(cv::Mat& bgrImage, const ParticleWorld& world,
     }
     compositeFrame(bgrImage, foregroundBloomSource, backgroundBloomSource,
                    occlusionActive ? &personAlpha : nullptr,
-                   std::clamp(worldStats.impactPulse, 0.0F, 1.0F));
+                   std::clamp(worldStats.impactPulse, 0.0F, 1.0F),
+                   camera.yawRad * look::kSkyParallax,
+                   camera.pitchRad * look::kSkyParallax,
+                   tuning.pureBlackBackground);
 }
 
 }  // namespace aether::particles
